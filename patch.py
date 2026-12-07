@@ -36,29 +36,40 @@ if os.path.exists(cf):
     open(cf, "w", encoding="utf-8").write(s)
     log("colors.xml patched")
 
-# 3. Стили: тёмный фон и акценты во всех AppCompat-темах приложения
+# 3. Стили: тёмный фон и акценты во всех AppCompat-темах приложения (через XML-парсер)
 sf = f"{W}/res/values/styles.xml"
 if os.path.exists(sf):
-    s = open(sf, encoding="utf-8").read()
-    def inject(m):
-        head, body = m.group(1), m.group(2)
-        if "Theme.AppCompat" not in head and "Theme.Material" not in head:
-            return m.group(0)
-        if "AppCompat.Dialog" in head or "Alert" in head:
-            return m.group(0)
-        head = head.replace("Theme.AppCompat.Light.DarkActionBar", "Theme.AppCompat").replace("Theme.AppCompat.Light.NoActionBar", "Theme.AppCompat.NoActionBar").replace("Theme.AppCompat.Light", "Theme.AppCompat")
-        for k in ("colorPrimary", "colorPrimaryDark", "colorAccent", "android:windowBackground"):
-            body = re.sub(rf'\s*<item name="{k}">[^<]*</item>', "", body)
-        add = (f'\n        <item name="colorPrimary">@color/colorPrimary</item>'
-               f'\n        <item name="colorPrimaryDark">@color/colorPrimaryDark</item>'
-               f'\n        <item name="colorAccent">@color/colorAccent</item>'
-               f'\n        <item name="android:windowBackground">@color/qe_bg</item>'
-               f'\n        <item name="android:statusBarColor">@color/qe_bg</item>'
-               f'\n        <item name="android:navigationBarColor">@color/qe_bg</item>\n    ')
-        return head + body + add + "</style>"
-    s2 = re.sub(r'(<style name="[^"]*"[^>]*>)(.*?)</style>', inject, s, flags=re.S)
-    open(sf, "w", encoding="utf-8").write(s2)
-    log("styles.xml patched")
+    try:
+        import xml.etree.ElementTree as ET
+        tree = ET.parse(sf)
+        root = tree.getroot()
+        names = {"colorPrimary": "@color/colorPrimary",
+                 "colorPrimaryDark": "@color/colorPrimaryDark",
+                 "colorAccent": "@color/colorAccent",
+                 "android:windowBackground": "@color/qe_bg",
+                 "android:statusBarColor": "@color/qe_bg",
+                 "android:navigationBarColor": "@color/qe_bg"}
+        cnt = 0
+        for st in root.findall("style"):
+            parent = st.get("parent") or ""
+            nm = st.get("name") or ""
+            if not (parent.startswith("Theme.AppCompat") or parent.startswith("Theme.Material")
+                    or (not parent and nm.startswith("Theme.AppCompat"))):
+                continue
+            if "Dialog" in parent or "Alert" in parent or "Dialog" in nm:
+                continue
+            if "Light" in parent:
+                st.set("parent", parent.replace(".Light.DarkActionBar", "").replace(".Light.NoActionBar", ".NoActionBar").replace(".Light", ""))
+            for it in list(st.findall("item")):
+                if it.get("name") in names:
+                    st.remove(it)
+            for k, v in names.items():
+                e = ET.SubElement(st, "item"); e.set("name", k); e.text = v
+            cnt += 1
+        tree.write(sf, encoding="utf-8", xml_declaration=True)
+        log(f"styles.xml patched: {cnt} themes")
+    except Exception as e:
+        log(f"styles step skipped: {e}")
 
 # 4. Иконка: градиент + «чип», те же размеры, что у оригинального limbo.png
 try:
