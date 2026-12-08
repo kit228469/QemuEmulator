@@ -512,3 +512,45 @@ for f in (os.listdir(src) if os.path.isdir(src) else []):
     if f.startswith("."): continue
     shutil.copy(os.path.join(src, f), dst); c += 1
 log(f"extra roms copied: {c}")
+
+# ---------- 6. Boost: манифест + хуки в активности ----------
+mf = f"{W}/AndroidManifest.xml"
+if os.path.exists(mf):
+    man = open(mf, encoding="utf-8").read()
+    man2 = re.sub(r"<application\b[^>]*>",
+                  lambda m: set_attr(set_attr(m.group(0), "android:appCategory", "game"), "android:largeHeap", "true"),
+                  man, count=1)
+    if "android.permission.WAKE_LOCK" not in man2:
+        man2 = man2.replace("<application", '<uses-permission android:name="android.permission.WAKE_LOCK"/>\n    <application', 1)
+    open(mf, "w", encoding="utf-8").write(man2)
+    log("manifest: appCategory=game, largeHeap")
+
+    if os.path.exists(os.path.join(HERE, "perf", "dex", "classes.dex")):
+        pkg = (re.search(r'package="([^"]+)"', man2) or [None, ""])[1]
+        HOOK = ("    :qe_try_s\n"
+                "    invoke-static {p0}, Lcom/qemuemu/boost/PerfBoost;->apply(Landroid/app/Activity;)V\n"
+                "    :qe_try_e\n"
+                "    .catchall {:qe_try_s .. :qe_try_e} :qe_catch\n"
+                "    :qe_catch\n")
+        hooked = 0
+        for nm in set(re.findall(r'<activity\b[^>]*?android:name="([^"]+)"', man2)):
+            full = pkg + nm if nm.startswith(".") else (nm if "." in nm else pkg + "." + nm)
+            rel = full.replace(".", "/") + ".smali"
+            for p in glob.glob(f"{W}/smali*/{rel}"):
+                t = open(p, encoding="utf-8").read()
+                if "PerfBoost" in t:
+                    continue
+                m = re.search(r"\.method [^\n]*onCreate\(Landroid/os/Bundle;\)V\n(.*?)\n\.end method", t, re.S)
+                if not m:
+                    continue
+                body = m.group(0)
+                sm = re.search(r"[ \t]*invoke-super \{p0, p1\}, L[^;]+;->onCreate\(Landroid/os/Bundle;\)V\n", body)
+                if not sm:
+                    continue
+                newbody = body[:sm.end()] + HOOK + body[sm.end():]
+                open(p, "w", encoding="utf-8").write(t.replace(body, newbody, 1))
+                hooked += 1
+                log(f"hooked: {full}")
+        log(f"boost hooks: {hooked} activities")
+    else:
+        log("boost dex not found: hooks skipped")
