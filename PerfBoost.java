@@ -1,12 +1,28 @@
 package com.qemuemu.boost;
 
+import android.animation.Animator;
+import android.animation.AnimatorListenerAdapter;
+import android.animation.LayoutTransition;
+import android.animation.ObjectAnimator;
+import android.animation.PropertyValuesHolder;
 import android.app.Activity;
 import android.content.Context;
+import android.content.SharedPreferences;
 import android.os.Build;
 import android.os.PerformanceHintManager;
 import android.os.PowerManager;
 import android.os.Process;
+import android.text.Editable;
+import android.text.TextWatcher;
+import android.view.View;
+import android.view.ViewGroup;
 import android.view.WindowManager;
+import android.view.animation.AccelerateInterpolator;
+import android.view.animation.DecelerateInterpolator;
+import android.view.animation.OvershootInterpolator;
+import android.widget.CheckBox;
+import android.widget.CompoundButton;
+import android.widget.EditText;
 
 import java.io.BufferedReader;
 import java.io.File;
@@ -20,14 +36,19 @@ import java.util.List;
 import java.util.Set;
 
 /**
- * QemuEmulator: максимальный приоритет процесса эмулятора.
- * - экран не гаснет, CPU не засыпает (wake lock);
- * - все потоки получают повышенный приоритет, самые «горячие» (vCPU/TCG) получают максимальный;
- * - на Android 12+ горячие потоки регистрируются в ADPF hint session: система поднимает им частоту/большие ядра.
- * Любая ошибка проглатывается: на работу эмулятора модуль влиять не может.
+ * QemuEmulator: приоритет процесса, быстрая загрузка, анимации.
+ * Любая ошибка внутри проглатывается: на работу эмулятора модуль влиять не может.
  */
 public final class PerfBoost {
-    private static boolean started = false;
+    /** Параметры QEMU для быстрой загрузки (добавляются в «Extra params» виртуальной машины). */
+    static final String FAST = "-boot menu=off,strict=off -no-hpet -tb-size 256";
+
+    private static final String PREFS = "qemuemu_boost";
+    private static final Object LOCK = new Object();
+    private static volatile boolean enabled = false;
+    private static Thread worker = null;
+    private static PowerManager.WakeLock wakeLock = null;
+    private static final Set<Integer> seen = new HashSet<Integer>();
 
     private PerfBoost() {}
 
@@ -38,96 +59,119 @@ public final class PerfBoost {
         } catch (Throwable ignored) {
         }
         try {
-            start(a.getApplicationContext());
+            Context ctx = a.getApplicationContext();
+            boolean on = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean("boost", true);
+            if (on) setBoost(ctx, true, false);
         } catch (Throwable ignored) {
         }
+        panelsAndControls(a);
     }
 
-    /** Плавные переходы между экранами (ресурсы qe_act_* добавляет патчер). */
-    private static void transitions(Activity a) {
+    // ---------------------------------------------------------------- приоритет
+
+    static void setBoost(Context ctx, boolean on, boolean save) {
         try {
-            String pkg = a.getPackageName();
-            int in = a.getResources().getIdentifier("qe_act_enter", "anim", pkg);
-            int out = a.getResources().getIdentifier("qe_act_exit", "anim", pkg);
-            int bin = a.getResources().getIdentifier("qe_act_back_enter", "anim", pkg);
-            int bout = a.getResources().getIdentifier("qe_act_back_exit", "anim", pkg);
-            if (in == 0 || out == 0) return;
-            if (Build.VERSION.SDK_INT >= 34) {
-                a.overrideActivityTransition(Activity.OVERRIDE_TRANSITION_OPEN, in, out);
-                if (bin != 0 && bout != 0) {
-                    a.overrideActivityTransition(Activity.OVERRIDE_TRANSITION_CLOSE, bin, bout);
+            if (save) {
+                ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean("boost", on).apply();
+            }
+        } catch (Throwable ignored) {
+        }
+        synchronized (LOCK) {
+            if (on) {
+                enabled = true;
+                try {
+                    Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_DISPLAY);
+                } catch (Throwable ignored) {
+                }
+                try {
+                    if (wakeLock == null) {
+                        PowerManager pm = (PowerManager) ctx.getSystemService(Context.POWER_SERVICE);
+                        wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "QemuEmulator:boost");
+                        wakeLock.setReferenceCounted(false);
+                    }
+                    wakeLock.acquire(12L * 60L * 60L * 1000L);
+                } catch (Throwable ignored) {
+                }
+                if (worker == null || !worker.isAlive()) {
+                    final Context c = ctx;
+                    worker = new Thread(new Runnable() {
+                        public void run() {
+                            loop(c);
+                        }
+                    }, "qe-boost");
+                    worker.setDaemon(true);
+                    worker.start();
                 }
             } else {
-                a.overridePendingTransition(in, out);
+                enabled = false;
+                try {
+                    if (wakeLock != null && wakeLock.isHeld()) wakeLock.release();
+                } catch (Throwable ignored) {
+                }
+                for (Integer tid : seen) {
+                    try {
+                        Process.setThreadPriority(tid.intValue(), 0);
+                    } catch (Throwable ignored) {
+                    }
+                }
+                seen.clear();
+                try {
+                    Process.setThreadPriority(Process.THREAD_PRIORITY_DEFAULT);
+                } catch (Throwable ignored) {
+                }
             }
-        } catch (Throwable ignored) {
         }
-    }
-
-    private static synchronized void start(final Context ctx) {
-        if (started) return;
-        started = true;
-        try {
-            Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_DISPLAY);
-        } catch (Throwable ignored) {
-        }
-        try {
-            PowerManager pm = (PowerManager) ctx.getSystemService(Context.POWER_SERVICE);
-            PowerManager.WakeLock wl = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "QemuEmulator:boost");
-            wl.setReferenceCounted(false);
-            wl.acquire(12L * 60L * 60L * 1000L);
-        } catch (Throwable ignored) {
-        }
-        Thread t = new Thread(new Runnable() {
-            public void run() {
-                loop(ctx);
-            }
-        }, "qe-boost");
-        t.setDaemon(true);
-        t.start();
     }
 
     private static void loop(Context ctx) {
-        Set<Integer> seen = new HashSet<Integer>();
         Hint hint = null;
         while (true) {
             try {
-                File[] tasks = new File("/proc/self/task").listFiles();
-                if (tasks != null) {
-                    List<long[]> load = new ArrayList<long[]>();
-                    for (File f : tasks) {
-                        int tid;
-                        try {
-                            tid = Integer.parseInt(f.getName());
-                        } catch (NumberFormatException e) {
-                            continue;
-                        }
-                        if (seen.add(tid)) {
+                if (enabled) {
+                    File[] tasks = new File("/proc/self/task").listFiles();
+                    if (tasks != null) {
+                        List<long[]> load = new ArrayList<long[]>();
+                        for (File f : tasks) {
+                            int tid;
                             try {
-                                Process.setThreadPriority(tid, -8);
+                                tid = Integer.parseInt(f.getName());
+                            } catch (NumberFormatException e) {
+                                continue;
+                            }
+                            boolean fresh;
+                            synchronized (LOCK) {
+                                fresh = seen.add(Integer.valueOf(tid));
+                            }
+                            if (fresh) {
+                                try {
+                                    Process.setThreadPriority(tid, -8);
+                                } catch (Throwable ignored) {
+                                }
+                            }
+                            load.add(new long[] {tid, readCpu(tid)});
+                        }
+                        Collections.sort(load, new Comparator<long[]>() {
+                            public int compare(long[] x, long[] y) {
+                                return x[1] == y[1] ? 0 : (x[1] < y[1] ? 1 : -1);
+                            }
+                        });
+                        int n = Math.min(4, load.size());
+                        int[] hot = new int[n];
+                        for (int i = 0; i < n; i++) {
+                            hot[i] = (int) load.get(i)[0];
+                            try {
+                                Process.setThreadPriority(hot[i], -19);
                             } catch (Throwable ignored) {
                             }
                         }
-                        load.add(new long[] {tid, readCpu(tid)});
-                    }
-                    Collections.sort(load, new Comparator<long[]>() {
-                        public int compare(long[] x, long[] y) {
-                            return x[1] == y[1] ? 0 : (x[1] < y[1] ? 1 : -1);
-                        }
-                    });
-                    int n = Math.min(4, load.size());
-                    int[] hot = new int[n];
-                    for (int i = 0; i < n; i++) {
-                        hot[i] = (int) load.get(i)[0];
-                        try {
-                            Process.setThreadPriority(hot[i], -19);
-                        } catch (Throwable ignored) {
+                        if (Build.VERSION.SDK_INT >= 31 && n > 0) {
+                            if (hint == null) hint = new Hint();
+                            hint.update(ctx, hot);
                         }
                     }
-                    if (Build.VERSION.SDK_INT >= 31 && n > 0) {
-                        if (hint == null) hint = new Hint();
-                        hint.update(ctx, hot);
-                    }
+                } else if (hint != null) {
+                    hint.close();
+                    hint = null;
                 }
             } catch (Throwable ignored) {
             }
@@ -168,13 +212,7 @@ public final class PerfBoost {
         void update(Context ctx, int[] hot) {
             try {
                 if (session == null || !Arrays.equals(tids, hot)) {
-                    if (session != null) {
-                        try {
-                            session.close();
-                        } catch (Throwable ignored) {
-                        }
-                        session = null;
-                    }
+                    close();
                     PerformanceHintManager m =
                             (PerformanceHintManager) ctx.getSystemService(Context.PERFORMANCE_HINT_SERVICE);
                     if (m == null) return;
@@ -186,6 +224,186 @@ public final class PerfBoost {
                 }
             } catch (Throwable ignored) {
             }
+        }
+
+        void close() {
+            try {
+                if (session != null) session.close();
+            } catch (Throwable ignored) {
+            }
+            session = null;
+        }
+    }
+
+    // ---------------------------------------------------- переключатели в «Дополнительно»
+
+    private static int findId(Activity a, String name) {
+        return a.getResources().getIdentifier(name, "id", a.getPackageName());
+    }
+
+    static String addFast(String t) {
+        if (t.contains(FAST)) return t;
+        String s = t.trim();
+        return s.length() == 0 ? FAST : s + " " + FAST;
+    }
+
+    static String removeFast(String t) {
+        return t.replace(FAST, " ").replaceAll("\\s+", " ").trim();
+    }
+
+    private static void bindControls(final Activity a) {
+        // 1. максимальный приоритет (общий для приложения)
+        int idBoost = findId(a, "qe_boost_val");
+        if (idBoost != 0) {
+            View v = a.findViewById(idBoost);
+            if (v instanceof CheckBox) {
+                CheckBox cb = (CheckBox) v;
+                cb.setChecked(enabled);
+                final Context ctx = a.getApplicationContext();
+                cb.setOnCheckedChangeListener(new CompoundButton.OnCheckedChangeListener() {
+                    public void onCheckedChanged(CompoundButton b, boolean on) {
+                        setBoost(ctx, on, true);
+                    }
+                });
+            }
+        }
+        // 2. быстрая загрузка (для выбранной виртуальной машины: правит поле Extra params)
+        int idFast = findId(a, "qe_fast_val");
+        int idExtra = findId(a, "extraparamsval");
+        if (idFast != 0 && idExtra != 0) {
+            View fv = a.findViewById(idFast);
+            View ev = a.findViewById(idExtra);
+            if (fv instanceof CheckBox && ev instanceof EditText) {
+                final CheckBox fc = (CheckBox) fv;
+                final EditText et = (EditText) ev;
+                final boolean[] sync = {false};
+                sync[0] = true;
+                fc.setChecked(et.getText().toString().contains(FAST));
+                sync[0] = false;
+                fc.setOnCheckedChangeListener(new CompoundButton.OnCheckedChangeListener() {
+                    public void onCheckedChanged(CompoundButton b, boolean on) {
+                        if (sync[0]) return;
+                        String cur = et.getText().toString();
+                        String next = on ? addFast(cur) : removeFast(cur);
+                        if (!next.equals(cur)) et.setText(next);
+                    }
+                });
+                et.addTextChangedListener(new TextWatcher() {
+                    public void beforeTextChanged(CharSequence s, int start, int count, int after) {
+                    }
+
+                    public void onTextChanged(CharSequence s, int start, int before, int count) {
+                    }
+
+                    public void afterTextChanged(Editable e) {
+                        boolean has = e.toString().contains(FAST);
+                        if (fc.isChecked() != has) {
+                            sync[0] = true;
+                            fc.setChecked(has);
+                            sync[0] = false;
+                        }
+                    }
+                });
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- анимации
+
+    private static void panelsAndControls(final Activity a) {
+        try {
+            final View decor = a.getWindow().getDecorView();
+            final float d = a.getResources().getDisplayMetrics().density;
+            decor.post(new Runnable() {
+                public void run() {
+                    try {
+                        walk(decor, d);
+                    } catch (Throwable ignored) {
+                    }
+                    try {
+                        bindControls(a);
+                    } catch (Throwable ignored) {
+                    }
+                }
+            });
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static void walk(View v, float d) {
+        if (!(v instanceof ViewGroup)) return;
+        ViewGroup g = (ViewGroup) v;
+        if (g.getLayoutTransition() != null) {
+            g.setLayoutTransition(makeTransition(d));
+        }
+        for (int i = 0; i < g.getChildCount(); i++) {
+            walk(g.getChildAt(i), d);
+        }
+    }
+
+    private static LayoutTransition makeTransition(float d) {
+        LayoutTransition lt = new LayoutTransition();
+        lt.enableTransitionType(LayoutTransition.CHANGING);
+
+        int[] types = {LayoutTransition.APPEARING, LayoutTransition.DISAPPEARING,
+                LayoutTransition.CHANGE_APPEARING, LayoutTransition.CHANGE_DISAPPEARING,
+                LayoutTransition.CHANGING};
+        for (int t : types) {
+            lt.setStartDelay(t, 0);
+        }
+        lt.setDuration(LayoutTransition.APPEARING, 380);
+        lt.setDuration(LayoutTransition.DISAPPEARING, 220);
+        lt.setDuration(LayoutTransition.CHANGE_APPEARING, 400);
+        lt.setDuration(LayoutTransition.CHANGE_DISAPPEARING, 320);
+        lt.setDuration(LayoutTransition.CHANGING, 400);
+        lt.setInterpolator(LayoutTransition.APPEARING, new DecelerateInterpolator(1.8f));
+        lt.setInterpolator(LayoutTransition.DISAPPEARING, new AccelerateInterpolator(1.4f));
+        lt.setInterpolator(LayoutTransition.CHANGE_APPEARING, new OvershootInterpolator(0.7f));
+        lt.setInterpolator(LayoutTransition.CHANGE_DISAPPEARING, new DecelerateInterpolator(1.6f));
+        lt.setInterpolator(LayoutTransition.CHANGING, new OvershootInterpolator(0.7f));
+
+        ObjectAnimator in = ObjectAnimator.ofPropertyValuesHolder((Object) null,
+                PropertyValuesHolder.ofFloat("alpha", 0f, 1f),
+                PropertyValuesHolder.ofFloat("translationY", -26f * d, 0f));
+        lt.setAnimator(LayoutTransition.APPEARING, in);
+
+        ObjectAnimator out = ObjectAnimator.ofPropertyValuesHolder((Object) null,
+                PropertyValuesHolder.ofFloat("alpha", 1f, 0f),
+                PropertyValuesHolder.ofFloat("translationY", 0f, -16f * d));
+        out.addListener(new AnimatorListenerAdapter() {
+            public void onAnimationEnd(Animator animation) {
+                try {
+                    Object tg = ((ObjectAnimator) animation).getTarget();
+                    if (tg instanceof View) {
+                        ((View) tg).setTranslationY(0f);
+                        ((View) tg).setAlpha(1f);
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
+        });
+        lt.setAnimator(LayoutTransition.DISAPPEARING, out);
+        return lt;
+    }
+
+    /** Плавные переходы между экранами (ресурсы qe_act_* добавляет патчер). */
+    private static void transitions(Activity a) {
+        try {
+            String pkg = a.getPackageName();
+            int in = a.getResources().getIdentifier("qe_act_enter", "anim", pkg);
+            int out = a.getResources().getIdentifier("qe_act_exit", "anim", pkg);
+            int bin = a.getResources().getIdentifier("qe_act_back_enter", "anim", pkg);
+            int bout = a.getResources().getIdentifier("qe_act_back_exit", "anim", pkg);
+            if (in == 0 || out == 0) return;
+            if (Build.VERSION.SDK_INT >= 34) {
+                a.overrideActivityTransition(Activity.OVERRIDE_TRANSITION_OPEN, in, out);
+                if (bin != 0 && bout != 0) {
+                    a.overrideActivityTransition(Activity.OVERRIDE_TRANSITION_CLOSE, bin, bout);
+                }
+            } else {
+                a.overridePendingTransition(in, out);
+            }
+        } catch (Throwable ignored) {
         }
     }
 }
