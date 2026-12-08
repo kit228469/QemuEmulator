@@ -106,6 +106,38 @@ w("qe_glass_bar.xml", f"""<layer-list {NS}>
 </layer-list>
 """)
 
+w("qe_glass_square.xml", f"""<selector {NS}>
+    <item android:state_pressed="true">
+        <layer-list>
+            <item>
+                <shape android:shape="rectangle">
+                    <gradient android:angle="270" android:startColor="#887C5CFF" android:endColor="#5500E5C3" />
+                    <stroke android:width="1dp" android:color="#CC00E5C3" />
+                    <corners android:radius="18dp" />
+                </shape>
+            </item>
+        </layer-list>
+    </item>
+    <item>
+        <layer-list>
+            <item>
+                <shape android:shape="rectangle">
+                    <gradient android:angle="270" android:startColor="#45FFFFFF" android:endColor="#12FFFFFF" />
+                    <stroke android:width="1dp" android:color="#73FFFFFF" />
+                    <corners android:radius="18dp" />
+                </shape>
+            </item>
+            <item android:left="1dp" android:top="1dp" android:right="1dp" android:bottom="1dp">
+                <shape android:shape="rectangle">
+                    <gradient android:angle="270" android:startColor="#38FFFFFF" android:centerColor="#00FFFFFF" android:endColor="#00FFFFFF" android:centerY="0.3" />
+                    <corners android:radius="17dp" />
+                </shape>
+            </item>
+        </layer-list>
+    </item>
+</selector>
+""")
+
 w("qe_glass_btn.xml", f"""<selector {NS}>
     <item android:state_pressed="true">
         <layer-list>
@@ -364,11 +396,18 @@ if os.path.exists(lf):
     t = open(lf, encoding="utf-8").read(); o = t
     t = re.sub(r"<android\.support\.v7\.widget\.Toolbar\b[^>]*>",
                lambda m: set_attr(m.group(0), "android:background", "@drawable/qe_glass_bar"), t)
-    t = re.sub(r"<ImageButton\b[^>]*>",
-               lambda m: set_attr(m.group(0), "android:background", "@drawable/qe_glass_btn"), t)
+    def _sq(m):
+        tg = m.group(0)
+        for k, v in (("android:background", "@drawable/qe_glass_square"),
+                     ("android:layout_width", "76dp"), ("android:layout_height", "76dp"),
+                     ("android:layout_weight", "0"), ("android:layout_margin", "6dp"),
+                     ("android:padding", "16dp"), ("android:scaleType", "centerInside")):
+            tg = set_attr(tg, k, v)
+        return tg
+    t = re.sub(r"<ImageButton\b[^>]*>", _sq, t)
     if t != o:
         open(lf, "w", encoding="utf-8").write(t)
-    log(f"limbo_main.xml patched: toolbar={t.count('qe_glass_bar')} buttons={t.count('qe_glass_btn')}")
+    log(f"limbo_main.xml patched: toolbar={t.count('qe_glass_bar')} buttons={t.count('qe_glass_square')}")
 else:
     log("limbo_main.xml not found")
 
