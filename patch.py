@@ -729,3 +729,34 @@ for _name in ICONS:
     open(f"{W}/res/drawable/{_name}.xml", "w", encoding="utf-8").write(HDR + vector(_name))
     _n += 1
 log(f"icons: {_n} vector icons written")
+
+# ---------- 8. Переключатели в разделе «Дополнительно» ----------
+_lf = f"{W}/res/layout/limbo_main.xml"
+if os.path.exists(_lf):
+    _t = open(_lf, encoding="utf-8").read()
+    _m = re.search(r'<LinearLayout\b[^>]*android:id="@id/extraparamsl"[^>]*>', _t)
+    def _row(cid, title, hint):
+        return (
+            '<LinearLayout android:orientation="vertical" android:padding="10dp" '
+            'android:layout_width="match_parent" android:layout_height="wrap_content">\n'
+            '    <LinearLayout android:gravity="center_vertical" android:orientation="horizontal" '
+            'android:layout_width="match_parent" android:layout_height="wrap_content">\n'
+            f'        <TextView android:textSize="16sp" android:textStyle="bold" android:layout_width="0dp" '
+            f'android:layout_height="wrap_content" android:layout_weight="1" android:text="{title}"/>\n'
+            f'        <CheckBox android:id="@+id/{cid}" android:layout_width="wrap_content" '
+            'android:layout_height="wrap_content"/>\n'
+            '    </LinearLayout>\n'
+            f'    <TextView android:textSize="12sp" android:textColor="@color/qe_text2" '
+            f'android:layout_width="match_parent" android:layout_height="wrap_content" android:text="{hint}"/>\n'
+            '</LinearLayout>\n')
+    if _m and "qe_boost_val" not in _t:
+        _ins = (_row("qe_boost_val", "Максимальный приоритет",
+                     "Высокий приоритет потоков эмулятора, экран не гаснет, процессор не засыпает")
+                + _row("qe_fast_val", "Быстрая загрузка систем",
+                       "Для выбранной машины: без меню загрузки, без HPET, увеличенный кэш TCG. "
+                       "Добавляет параметры в Extra params"))
+        _t = _t[:_m.start()] + _ins + _t[_m.start():]
+        open(_lf, "w", encoding="utf-8").write(_t)
+        log("advanced: boost + fast boot switches added")
+    else:
+        log("advanced: extraparamsl not found, switches skipped")
