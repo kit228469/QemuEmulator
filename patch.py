@@ -154,9 +154,10 @@ for sf in glob.glob(f"{W}/res/values*/styles.xml"):
         for st in root.findall("style"):
             nm = st.get("name") or ""
             parent = norm(st.get("parent"))
-            if nm.startswith(("Theme.", "Base.", "Platform.", "ThemeOverlay", "Widget.", "TextAppearance")):
+            TARGETS = ("Theme.AppCompat.NoActionBar", "Theme.AppCompat.Light.NoActionBar")
+            if nm not in TARGETS and nm.startswith(("Theme.", "Base.", "Platform.", "ThemeOverlay", "Widget.", "TextAppearance")):
                 continue
-            ok = (nm == "AppTheme" or parent.startswith(("Theme.AppCompat", "Theme.Material", "AppTheme")))
+            ok = (nm in TARGETS or nm == "AppTheme" or parent.startswith(("Theme.AppCompat", "Theme.Material", "AppTheme")))
             if not ok or "Dialog" in parent or "Alert" in parent or "Dialog" in nm:
                 continue
             if "Light" in parent:
