@@ -12,6 +12,12 @@ TEXT1, TEXT2 = "#EAF0FF", "#9AA4C7"
 
 def log(m): print("[patch]", m, flush=True)
 
+def set_attr(tag, name, value):
+    if re.search(rf'\s{name}="[^"]*"', tag):
+        return re.sub(rf'(\s{name}=")[^"]*(")', rf"\g<1>{value}\g<2>", tag, count=1)
+    return re.sub(r"^(<[\w.]+)", rf'\g<1> {name}="{value}"', tag, count=1)
+
+
 # ---------- 1. Название ----------
 n = 0
 for f in glob.glob(f"{W}/res/values*/strings.xml"):
@@ -127,6 +133,175 @@ w("qe_glass_btn.xml", f"""<selector {NS}>
 """)
 log("glass drawables written")
 
+# ---------- 2c. Liquid glass: поля, списки, меню, диалоги ----------
+_all_styles = set()
+for _f in glob.glob(f"{W}/res/values*/*.xml"):
+    try:
+        _all_styles |= set(re.findall(r'<style name="([^"]+)"', open(_f, encoding="utf-8").read()))
+    except Exception:
+        pass
+
+w("qe_arrow.xml", """<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="20dp" android:height="20dp" android:viewportWidth="24" android:viewportHeight="24">
+    <path android:fillColor="#CCEAF0FF" android:pathData="M7,10l5,5 5,-5z"/>
+</vector>
+""")
+
+w("qe_field.xml", f"""<layer-list {NS}>
+    <item android:left="2dp" android:top="3dp" android:right="2dp" android:bottom="3dp">
+        <shape android:shape="rectangle">
+            <gradient android:angle="270" android:startColor="#36FFFFFF" android:endColor="#10FFFFFF" />
+            <stroke android:width="1dp" android:color="#59FFFFFF" />
+            <corners android:radius="16dp" />
+        </shape>
+    </item>
+    <item android:gravity="center_vertical|end" android:right="12dp" android:drawable="@drawable/qe_arrow" />
+</layer-list>
+""")
+
+w("qe_field_plain.xml", f"""<layer-list {NS}>
+    <item android:left="2dp" android:top="3dp" android:right="2dp" android:bottom="3dp">
+        <shape android:shape="rectangle">
+            <gradient android:angle="270" android:startColor="#30FFFFFF" android:endColor="#0DFFFFFF" />
+            <stroke android:width="1dp" android:color="#59FFFFFF" />
+            <corners android:radius="16dp" />
+        </shape>
+    </item>
+</layer-list>
+""")
+
+_glass_dark = lambda r, a="F2": f"""<layer-list {NS}>
+    <item>
+        <shape android:shape="rectangle">
+            <gradient android:angle="300" android:startColor="#{a}161B38" android:endColor="#{a}1E1548" />
+            <stroke android:width="1dp" android:color="#73FFFFFF" />
+            <corners android:radius="{r}dp" />
+        </shape>
+    </item>
+    <item android:left="1dp" android:top="1dp" android:right="1dp" android:bottom="1dp">
+        <shape android:shape="rectangle">
+            <gradient android:angle="270" android:startColor="#26FFFFFF" android:centerColor="#00FFFFFF" android:endColor="#00FFFFFF" android:centerY="0.22" />
+            <corners android:radius="{r}dp" />
+        </shape>
+    </item>
+</layer-list>
+"""
+w("qe_popup_bg.xml", _glass_dark(18, "D6"))
+w("qe_dialog_bg.xml", _glass_dark(28))
+
+w("qe_dropdown_item.xml", f"""<selector {NS}>
+    <item android:state_pressed="true">
+        <layer-list>
+            <item android:left="6dp" android:top="2dp" android:right="6dp" android:bottom="2dp">
+                <shape android:shape="rectangle">
+                    <gradient android:angle="270" android:startColor="#777C5CFF" android:endColor="#4400E5C3" />
+                    <corners android:radius="14dp" />
+                </shape>
+            </item>
+        </layer-list>
+    </item>
+    <item android:state_checked="true">
+        <layer-list>
+            <item android:left="6dp" android:top="2dp" android:right="6dp" android:bottom="2dp">
+                <shape android:shape="rectangle">
+                    <gradient android:angle="270" android:startColor="#447C5CFF" android:endColor="#2200E5C3" />
+                    <stroke android:width="1dp" android:color="#9900E5C3" />
+                    <corners android:radius="14dp" />
+                </shape>
+            </item>
+        </layer-list>
+    </item>
+    <item android:state_focused="true">
+        <layer-list>
+            <item android:left="6dp" android:top="2dp" android:right="6dp" android:bottom="2dp">
+                <shape android:shape="rectangle">
+                    <solid android:color="#33FFFFFF" />
+                    <corners android:radius="14dp" />
+                </shape>
+            </item>
+        </layer-list>
+    </item>
+    <item>
+        <shape android:shape="rectangle"><solid android:color="#00000000" /></shape>
+    </item>
+</selector>
+""")
+
+# цвет текста пунктов выпадающих списков
+_sc = f"{W}/res/color/spinner_color.xml"
+if os.path.exists(_sc):
+    open(_sc, "w").write(HDR + f'<selector {NS}><item android:color="@color/qe_text" /></selector>\n')
+
+def _st(name, parent, items):
+    if parent not in _all_styles and not parent.startswith("android:"):
+        log(f"style {name} skipped: no parent {parent}")
+        return ""
+    body = "".join(f'    <item name="{k}">{v}</item>\n' for k, v in items.items())
+    par = parent if parent.startswith("android:") else parent
+    return f'    <style name="{name}" parent="@{"" if parent.startswith("android:") else "style/"}{par}">\n{body}    </style>\n'
+
+_txt = {"android:textColor": "@color/qe_text", "android:textColorHint": "@color/qe_text2"}
+_styles = ""
+_extra = {}
+
+x = _st("QeButton", "Widget.AppCompat.Button", {"android:background": "@drawable/qe_glass_btn", **_txt})
+if x: _styles += x; _extra["buttonStyle"] = "@style/QeButton"
+x = _st("QeImageButton", "Widget.AppCompat.ImageButton", {"android:background": "@drawable/qe_glass_btn"})
+if x: _styles += x; _extra["imageButtonStyle"] = "@style/QeImageButton"
+x = _st("QeSpinner", "Widget.AppCompat.Spinner", {"android:background": "@drawable/qe_field",
+        "android:popupBackground": "@drawable/qe_popup_bg", "android:paddingLeft": "12dp", "android:paddingRight": "40dp",
+        "android:dropDownVerticalOffset": "6dp"})
+if x: _styles += x; _extra["spinnerStyle"] = "@style/QeSpinner"
+x = _st("QeEditText", "Widget.AppCompat.EditText", {"android:background": "@drawable/qe_field_plain",
+        "android:paddingLeft": "12dp", "android:paddingRight": "12dp", **_txt})
+if x: _styles += x; _extra["editTextStyle"] = "@style/QeEditText"
+x = _st("QeDropList", "Widget.AppCompat.ListView.DropDown", {"android:divider": "@android:color/transparent",
+        "android:dividerHeight": "0dp", "android:listSelector": "@android:color/transparent",
+        "android:paddingTop": "8dp", "android:paddingBottom": "8dp"})
+if x: _styles += x; _extra["dropDownListViewStyle"] = "@style/QeDropList"
+x = _st("QePopupMenu", "Widget.AppCompat.PopupMenu", {"android:popupBackground": "@drawable/qe_popup_bg"})
+if x: _styles += x; _extra["popupMenuStyle"] = "@style/QePopupMenu"
+x = _st("QeOverflow", "Widget.AppCompat.PopupMenu.Overflow", {"android:popupBackground": "@drawable/qe_popup_bg"})
+if x: _styles += x; _extra["actionOverflowMenuStyle"] = "@style/QeOverflow"
+x = _st("QeListPopup", "Widget.AppCompat.ListPopupWindow", {"android:popupBackground": "@drawable/qe_popup_bg"})
+if x: _styles += x; _extra["listPopupWindowStyle"] = "@style/QeListPopup"
+
+_dlg = {"android:windowBackground": "@drawable/qe_dialog_bg", "android:textColorPrimary": "@color/qe_text",
+        "android:textColorSecondary": "@color/qe_text2", "colorAccent": "@color/colorAccent",
+        **{k: v for k, v in _extra.items() if k in ("buttonStyle", "editTextStyle", "spinnerStyle")}}
+x = _st("QeDialog", "Theme.AppCompat.Dialog.Alert", _dlg)
+if x: _styles += x; _extra["alertDialogTheme"] = "@style/QeDialog"
+_dlgfw = {"android:windowBackground": "@drawable/qe_dialog_bg", "android:textColorPrimary": "@color/qe_text",
+          "android:textColorSecondary": "@color/qe_text2", "android:colorAccent": "@color/colorAccent"}
+x = _st("QeDialogFw", "android:style/Theme.Material.Dialog.Alert", _dlgfw)
+if x: _styles += x; _extra["android:alertDialogTheme"] = "@style/QeDialogFw"
+
+open(f"{W}/res/values/qe_styles.xml", "w", encoding="utf-8").write(
+    HDR + "<resources>\n" + _styles + "</resources>\n")
+EXTRA = _extra
+log(f"glass styles: {sorted(EXTRA)}")
+
+_p = f"{W}/res/layout/custom_spinner_dropdown_item.xml"
+if os.path.exists(_p):
+    _t = open(_p, encoding="utf-8").read()
+    def _dd(m):
+        tg = m.group(0)
+        for k, v in (("android:background", "@drawable/qe_dropdown_item"), ("android:paddingLeft", "20dp"),
+                     ("android:paddingRight", "20dp"), ("android:textSize", "16sp"), ("android:gravity", "center_vertical")):
+            tg = set_attr(tg, k, v)
+        return tg
+    _t = re.sub(r"<CheckedTextView\b[^>]*>", _dd, _t)
+    open(_p, "w", encoding="utf-8").write(_t)
+    log("dropdown item layout patched")
+
+# заголовок списка ссылок: серо-голубой -> стекло
+for _l in ("links_list.xml",):
+    _p = f"{W}/res/layout/{_l}"
+    if os.path.exists(_p):
+        _t = open(_p, encoding="utf-8").read()
+        _t2 = _t.replace('android:background="#ff708090"', 'android:background="@drawable/qe_glass_bar"')
+        if _t2 != _t: open(_p, "w", encoding="utf-8").write(_t2)
+
 # ---------- 3. Стили: все values*/styles.xml ----------
 def norm(p):
     return re.sub(r"^@?\*?(android:)?(style/)?", "", p or "")
@@ -146,6 +321,7 @@ names = {"colorPrimary": "@color/colorPrimary",
          "android:textColorHint": "@color/qe_text2",
          "android:statusBarColor": "@color/qe_bg",
          "android:navigationBarColor": "@color/qe_bg"}
+names.update(EXTRA)
 total = 0
 for sf in glob.glob(f"{W}/res/values*/styles.xml"):
     try:
