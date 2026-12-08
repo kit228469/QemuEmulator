@@ -37,58 +37,163 @@ if os.path.exists(cf):
     open(cf, "w", encoding="utf-8").write(s)
     log("colors.xml patched")
 
-# ---------- 2b. Градиентный фон окна ----------
-os.makedirs(f"{W}/res/drawable", exist_ok=True)
-open(f"{W}/res/drawable/qe_bg_gradient.xml", "w").write(
-    '<?xml version="1.0" encoding="utf-8"?>\n'
-    '<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">\n'
-    '    <gradient android:angle="315" android:startColor="#0B0F1A" '
-    'android:centerColor="#12172B" android:endColor="#1B1440" />\n'
-    '</shape>\n')
+# ---------- 2b. Liquid glass: drawables ----------
+D = f"{W}/res/drawable"
+os.makedirs(D, exist_ok=True)
+NS = 'xmlns:android="http://schemas.android.com/apk/res/android"'
+HDR = '<?xml version="1.0" encoding="utf-8"?>\n'
 
-# ---------- 3. Стили (через XML-парсер) ----------
-sf = f"{W}/res/values/styles.xml"
-if os.path.exists(sf):
+def w(name, body):
+    open(f"{D}/{name}", "w", encoding="utf-8").write(HDR + body)
+
+# фон окна: тёмный градиент + три цветных «шара» света (их и «преломляет» стекло)
+w("qe_bg_gradient.xml", f"""<layer-list {NS}>
+    <item>
+        <shape android:shape="rectangle">
+            <gradient android:angle="300" android:startColor="#0A0E1C" android:centerColor="#101533" android:endColor="#1A1040" />
+        </shape>
+    </item>
+    <item android:width="420dp" android:height="420dp" android:gravity="top|end" android:top="-120dp" android:right="-140dp">
+        <shape android:shape="oval">
+            <gradient android:type="radial" android:gradientRadius="50%p" android:startColor="#887C5CFF" android:endColor="#007C5CFF" />
+        </shape>
+    </item>
+    <item android:width="460dp" android:height="460dp" android:gravity="bottom|start" android:bottom="-160dp" android:left="-160dp">
+        <shape android:shape="oval">
+            <gradient android:type="radial" android:gradientRadius="50%p" android:startColor="#7700E5C3" android:endColor="#0000E5C3" />
+        </shape>
+    </item>
+    <item android:width="360dp" android:height="360dp" android:gravity="center_vertical|end" android:right="-200dp">
+        <shape android:shape="oval">
+            <gradient android:type="radial" android:gradientRadius="50%p" android:startColor="#55FF4FB8" android:endColor="#00FF4FB8" />
+        </shape>
+    </item>
+</layer-list>
+""")
+
+# стеклянная карточка (перекрывает серый border.xml, который использует главный экран)
+glass_card = f"""<layer-list {NS}>
+    <item android:left="4dp" android:top="6dp" android:right="4dp" android:bottom="6dp">
+        <shape android:shape="rectangle">
+            <gradient android:angle="270" android:startColor="#38FFFFFF" android:endColor="#0EFFFFFF" />
+            <stroke android:width="1dp" android:color="#66FFFFFF" />
+            <corners android:radius="24dp" />
+        </shape>
+    </item>
+    <item android:left="5dp" android:top="7dp" android:right="5dp" android:bottom="7dp">
+        <shape android:shape="rectangle">
+            <gradient android:angle="270" android:startColor="#2CFFFFFF" android:centerColor="#00FFFFFF" android:endColor="#00FFFFFF" android:centerY="0.28" />
+            <corners android:radius="23dp" />
+        </shape>
+    </item>
+</layer-list>
+"""
+w("border.xml", glass_card)
+w("qe_glass_card.xml", glass_card)
+
+w("qe_glass_bar.xml", f"""<layer-list {NS}>
+    <item>
+        <shape android:shape="rectangle">
+            <gradient android:angle="270" android:startColor="#4DFFFFFF" android:endColor="#1AFFFFFF" />
+        </shape>
+    </item>
+</layer-list>
+""")
+
+w("qe_glass_btn.xml", f"""<selector {NS}>
+    <item android:state_pressed="true">
+        <layer-list>
+            <item android:left="4dp" android:top="4dp" android:right="4dp" android:bottom="4dp">
+                <shape android:shape="rectangle">
+                    <gradient android:angle="270" android:startColor="#667C5CFF" android:endColor="#3300E5C3" />
+                    <stroke android:width="1dp" android:color="#CC00E5C3" />
+                    <corners android:radius="20dp" />
+                </shape>
+            </item>
+        </layer-list>
+    </item>
+    <item>
+        <layer-list>
+            <item android:left="4dp" android:top="4dp" android:right="4dp" android:bottom="4dp">
+                <shape android:shape="rectangle">
+                    <gradient android:angle="270" android:startColor="#40FFFFFF" android:endColor="#14FFFFFF" />
+                    <stroke android:width="1dp" android:color="#66FFFFFF" />
+                    <corners android:radius="20dp" />
+                </shape>
+            </item>
+        </layer-list>
+    </item>
+</selector>
+""")
+log("glass drawables written")
+
+# ---------- 3. Стили: все values*/styles.xml ----------
+def norm(p):
+    return re.sub(r"^@?\*?(android:)?(style/)?", "", p or "")
+
+names = {"colorPrimary": "@color/colorPrimary",
+         "colorPrimaryDark": "@color/colorPrimaryDark",
+         "colorAccent": "@color/colorAccent",
+         "android:windowBackground": "@drawable/qe_bg_gradient",
+         "android:colorBackground": "@color/qe_bg",
+         "colorControlNormal": "@color/qe_text2",
+         "colorControlActivated": "@color/colorAccent",
+         "colorControlHighlight": "@color/qe_glow",
+         "colorButtonNormal": "@color/colorPrimary",
+         "colorBackgroundFloating": "@color/qe_surface",
+         "android:textColorPrimary": "@color/qe_text",
+         "android:textColorSecondary": "@color/qe_text2",
+         "android:textColorHint": "@color/qe_text2",
+         "android:statusBarColor": "@color/qe_bg",
+         "android:navigationBarColor": "@color/qe_bg"}
+total = 0
+for sf in glob.glob(f"{W}/res/values*/styles.xml"):
     try:
         import xml.etree.ElementTree as ET
-        tree = ET.parse(sf)
-        root = tree.getroot()
-        names = {"colorPrimary": "@color/colorPrimary",
-                 "colorPrimaryDark": "@color/colorPrimaryDark",
-                 "colorAccent": "@color/colorAccent",
-                 "android:windowBackground": "@drawable/qe_bg_gradient",
-                 "colorControlNormal": "@color/qe_text2",
-                 "colorControlActivated": "@color/colorAccent",
-                 "colorControlHighlight": "@color/qe_glow",
-                 "colorButtonNormal": "@color/colorPrimary",
-                 "colorBackgroundFloating": "@color/qe_surface",
-                 "android:textColorPrimary": "@color/qe_text",
-                 "android:textColorSecondary": "@color/qe_text2",
-                 "android:textColorHint": "@color/qe_text2",
-                 "android:statusBarColor": "@color/qe_bg",
-                 "android:navigationBarColor": "@color/qe_bg"}
-        cnt = 0
+        tree = ET.parse(sf); root = tree.getroot(); cnt = 0
         for st in root.findall("style"):
-            parent = st.get("parent") or ""
             nm = st.get("name") or ""
-            if not (parent.startswith("Theme.AppCompat") or parent.startswith("Theme.Material")
-                    or (not parent and nm.startswith("Theme.AppCompat"))):
+            parent = norm(st.get("parent"))
+            if nm.startswith(("Theme.", "Base.", "Platform.", "ThemeOverlay", "Widget.", "TextAppearance")):
                 continue
-            if "Dialog" in parent or "Alert" in parent or "Dialog" in nm:
+            ok = (nm == "AppTheme" or parent.startswith(("Theme.AppCompat", "Theme.Material", "AppTheme")))
+            if not ok or "Dialog" in parent or "Alert" in parent or "Dialog" in nm:
                 continue
             if "Light" in parent:
-                st.set("parent", parent.replace(".Light.DarkActionBar", "")
-                       .replace(".Light.NoActionBar", ".NoActionBar").replace(".Light", ""))
+                pr = st.get("parent")
+                st.set("parent", pr.replace(".Light.DarkActionBar", "").replace(".Light.NoActionBar", ".NoActionBar").replace(".Light", ""))
             for it in list(st.findall("item")):
                 if it.get("name") in names:
                     st.remove(it)
             for k, v in names.items():
                 e = ET.SubElement(st, "item"); e.set("name", k); e.text = v
             cnt += 1
-        tree.write(sf, encoding="utf-8", xml_declaration=True)
-        log(f"styles.xml patched: {cnt} themes")
+        if cnt:
+            tree.write(sf, encoding="utf-8", xml_declaration=True)
+        total += cnt
+        log(f"styles: {os.path.relpath(sf, W)} -> {cnt} themes")
     except Exception as e:
-        log(f"styles step skipped: {e}")
+        log(f"styles step skipped for {sf}: {e}")
+log(f"styles total patched: {total}")
+
+# ---------- 3b. Макеты: стеклянная шапка и кнопки ----------
+def set_attr(tag, name, value):
+    if re.search(rf'\s{name}="[^"]*"', tag):
+        return re.sub(rf'(\s{name}=")[^"]*(")', rf"\g<1>{value}\g<2>", tag, count=1)
+    return re.sub(r"^(<[\w.]+)", rf'\g<1> {name}="{value}"', tag, count=1)
+
+lf = f"{W}/res/layout/limbo_main.xml"
+if os.path.exists(lf):
+    t = open(lf, encoding="utf-8").read(); o = t
+    t = re.sub(r"<android\.support\.v7\.widget\.Toolbar\b[^>]*>",
+               lambda m: set_attr(m.group(0), "android:background", "@drawable/qe_glass_bar"), t)
+    t = re.sub(r"<ImageButton\b[^>]*>",
+               lambda m: set_attr(m.group(0), "android:background", "@drawable/qe_glass_btn"), t)
+    if t != o:
+        open(lf, "w", encoding="utf-8").write(t)
+    log(f"limbo_main.xml patched: toolbar={t.count('qe_glass_bar')} buttons={t.count('qe_glass_btn')}")
+else:
+    log("limbo_main.xml not found")
 
 # ---------- 4. Иконка QEMU ----------
 SVG_URLS = [
