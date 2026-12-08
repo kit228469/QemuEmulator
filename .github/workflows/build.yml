@@ -24,7 +24,11 @@ jobs:
 
       - name: Decode base APK
         run: |
-          cp "$(ls LimboX86VNC.* | head -1)" base.apk
+          if [ -f QemuEmulator.zip ]; then
+            unzip -p QemuEmulator.zip QemuEmulator/base/LimboX86VNC.apk > base.apk
+          else
+            cp "$(ls LimboX86VNC.* | head -1)" base.apk
+          fi
           java -jar apktool.jar d -f -o work base.apk
 
       - name: Apply QemuEmulator patch
