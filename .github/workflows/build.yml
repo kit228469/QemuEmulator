@@ -31,6 +31,17 @@ jobs:
           fi
           java -jar apktool.jar d -f -o work base.apk
 
+      - name: Compile PerfBoost (priority module)
+        continue-on-error: true
+        run: |
+          BT=$(ls -d $ANDROID_HOME/build-tools/* | sort -V | tail -1)
+          AJ=$(find $ANDROID_HOME/platforms -name android.jar | sort -V | tail -1)
+          echo "android.jar: $AJ"
+          mkdir -p perf/cls perf/dex
+          javac -source 8 -target 8 -Xlint:-options -cp "$AJ" -d perf/cls PerfBoost.java
+          $BT/d8 --min-api 21 --lib "$AJ" --output perf/dex $(find perf/cls -name '*.class')
+          ls -l perf/dex
+
       - name: Apply QemuEmulator patch
         run: python3 patch.py work
 
@@ -49,6 +60,18 @@ jobs:
         run: |
           mkdir -p out
           java -jar apktool.jar b -o out/unsigned.apk work
+
+      - name: Add boost dex
+        run: |
+          if [ -f perf/dex/classes.dex ]; then
+            N=$(unzip -l out/unsigned.apk | grep -cE ' classes[0-9]*\.dex$')
+            N=$((N+1))
+            cp perf/dex/classes.dex classes$N.dex
+            zip -q out/unsigned.apk classes$N.dex
+            echo "added classes$N.dex"
+          else
+            echo "no boost dex"
+          fi
 
       - name: Align and sign
         env:
