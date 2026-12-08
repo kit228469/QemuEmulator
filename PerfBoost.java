@@ -32,12 +32,34 @@ public final class PerfBoost {
     private PerfBoost() {}
 
     public static void apply(Activity a) {
+        transitions(a);
         try {
             a.getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         } catch (Throwable ignored) {
         }
         try {
             start(a.getApplicationContext());
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /** Плавные переходы между экранами (ресурсы qe_act_* добавляет патчер). */
+    private static void transitions(Activity a) {
+        try {
+            String pkg = a.getPackageName();
+            int in = a.getResources().getIdentifier("qe_act_enter", "anim", pkg);
+            int out = a.getResources().getIdentifier("qe_act_exit", "anim", pkg);
+            int bin = a.getResources().getIdentifier("qe_act_back_enter", "anim", pkg);
+            int bout = a.getResources().getIdentifier("qe_act_back_exit", "anim", pkg);
+            if (in == 0 || out == 0) return;
+            if (Build.VERSION.SDK_INT >= 34) {
+                a.overrideActivityTransition(Activity.OVERRIDE_TRANSITION_OPEN, in, out);
+                if (bin != 0 && bout != 0) {
+                    a.overrideActivityTransition(Activity.OVERRIDE_TRANSITION_CLOSE, bin, bout);
+                }
+            } else {
+                a.overridePendingTransition(in, out);
+            }
         } catch (Throwable ignored) {
         }
     }

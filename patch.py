@@ -165,6 +165,85 @@ w("qe_glass_btn.xml", f"""<selector {NS}>
 """)
 log("glass drawables written")
 
+# ---------- 2d. Анимации: ресурсы ----------
+for _d in ("anim", "animator"):
+    os.makedirs(f"{W}/res/{_d}", exist_ok=True)
+ANS = 'xmlns:android="http://schemas.android.com/apk/res/android"'
+def wa(sub, name, body):
+    open(f"{W}/res/{sub}/{name}", "w", encoding="utf-8").write(HDR + body)
+
+DEC = "@android:anim/decelerate_interpolator"
+ACC = "@android:anim/accelerate_interpolator"
+
+# переходы между экранами (подключаются через PerfBoost) и диалоги
+wa("anim", "qe_act_enter.xml", f"""<set {ANS} android:shareInterpolator="false">
+    <alpha android:fromAlpha="0.0" android:toAlpha="1.0" android:duration="300" android:interpolator="{DEC}" />
+    <scale android:fromXScale="0.95" android:toXScale="1.0" android:fromYScale="0.95" android:toYScale="1.0"
+        android:pivotX="50%" android:pivotY="50%" android:duration="320" android:interpolator="{DEC}" />
+    <translate android:fromYDelta="4%" android:toYDelta="0" android:duration="320" android:interpolator="{DEC}" />
+</set>
+""")
+wa("anim", "qe_act_exit.xml", f"""<set {ANS} android:shareInterpolator="false">
+    <alpha android:fromAlpha="1.0" android:toAlpha="0.35" android:duration="240" android:interpolator="{ACC}" />
+    <scale android:fromXScale="1.0" android:toXScale="0.96" android:fromYScale="1.0" android:toYScale="0.96"
+        android:pivotX="50%" android:pivotY="50%" android:duration="240" android:interpolator="{ACC}" />
+</set>
+""")
+wa("anim", "qe_act_back_enter.xml", f"""<set {ANS} android:shareInterpolator="false">
+    <alpha android:fromAlpha="0.35" android:toAlpha="1.0" android:duration="260" android:interpolator="{DEC}" />
+    <scale android:fromXScale="0.96" android:toXScale="1.0" android:fromYScale="0.96" android:toYScale="1.0"
+        android:pivotX="50%" android:pivotY="50%" android:duration="260" android:interpolator="{DEC}" />
+</set>
+""")
+wa("anim", "qe_act_back_exit.xml", f"""<set {ANS} android:shareInterpolator="false">
+    <alpha android:fromAlpha="1.0" android:toAlpha="0.0" android:duration="220" android:interpolator="{ACC}" />
+    <translate android:fromYDelta="0" android:toYDelta="5%" android:duration="220" android:interpolator="{ACC}" />
+</set>
+""")
+wa("anim", "qe_dialog_in.xml", f"""<set {ANS} android:shareInterpolator="false">
+    <alpha android:fromAlpha="0.0" android:toAlpha="1.0" android:duration="220" android:interpolator="{DEC}" />
+    <scale android:fromXScale="0.88" android:toXScale="1.0" android:fromYScale="0.88" android:toYScale="1.0"
+        android:pivotX="50%" android:pivotY="50%" android:duration="260" android:interpolator="@android:interpolator/overshoot" />
+</set>
+""")
+wa("anim", "qe_dialog_out.xml", f"""<set {ANS} android:shareInterpolator="false">
+    <alpha android:fromAlpha="1.0" android:toAlpha="0.0" android:duration="150" android:interpolator="{ACC}" />
+    <scale android:fromXScale="1.0" android:toXScale="0.94" android:fromYScale="1.0" android:toYScale="0.94"
+        android:pivotX="50%" android:pivotY="50%" android:duration="150" android:interpolator="{ACC}" />
+</set>
+""")
+
+# появление карточек на главном экране по очереди
+wa("anim", "qe_card_in.xml", f"""<set {ANS} android:shareInterpolator="false">
+    <alpha android:fromAlpha="0.0" android:toAlpha="1.0" android:duration="420" android:interpolator="{DEC}" />
+    <translate android:fromYDelta="12%" android:toYDelta="0" android:duration="460" android:interpolator="{DEC}" />
+</set>
+""")
+wa("anim", "qe_layout_enter.xml",
+   '<layoutAnimation xmlns:android="http://schemas.android.com/apk/res/android" '
+   'android:delay="0.14" android:animationOrder="normal" android:animation="@anim/qe_card_in" />\n')
+
+# «нажатие»: кнопка слегка проваливается и пружинит назад
+def _press(scale, name):
+    wa("animator", name, f"""<selector {ANS}>
+    <item android:state_pressed="true">
+        <set android:ordering="together">
+            <objectAnimator android:propertyName="scaleX" android:valueTo="{scale}" android:valueType="floatType" android:duration="90" />
+            <objectAnimator android:propertyName="scaleY" android:valueTo="{scale}" android:valueType="floatType" android:duration="90" />
+        </set>
+    </item>
+    <item>
+        <set android:ordering="together">
+            <objectAnimator android:propertyName="scaleX" android:valueTo="1" android:valueType="floatType" android:duration="260" android:interpolator="@android:interpolator/overshoot" />
+            <objectAnimator android:propertyName="scaleY" android:valueTo="1" android:valueType="floatType" android:duration="260" android:interpolator="@android:interpolator/overshoot" />
+        </set>
+    </item>
+</selector>
+""")
+_press("0.92", "qe_press.xml")
+_press("0.985", "qe_press_soft.xml")
+log("animation resources written")
+
 # ---------- 2c. Liquid glass: поля, списки, меню, диалоги ----------
 _all_styles = set()
 for _f in glob.glob(f"{W}/res/values*/*.xml"):
@@ -273,12 +352,16 @@ def _st(name, parent, items):
     return f'    <style name="{name}" parent="@{"" if parent.startswith("android:") else "style/"}{par}">\n{body}    </style>\n'
 
 _txt = {"android:textColor": "@color/qe_text", "android:textColorHint": "@color/qe_text2"}
-_styles = ""
+_styles = """    <style name="QeDialogAnim">
+        <item name="android:windowEnterAnimation">@anim/qe_dialog_in</item>
+        <item name="android:windowExitAnimation">@anim/qe_dialog_out</item>
+    </style>
+"""
 _extra = {}
 
-x = _st("QeButton", "Widget.AppCompat.Button", {"android:background": "@drawable/qe_glass_btn", **_txt})
+x = _st("QeButton", "Widget.AppCompat.Button", {"android:background": "@drawable/qe_glass_btn", "android:stateListAnimator": "@animator/qe_press", **_txt})
 if x: _styles += x; _extra["buttonStyle"] = "@style/QeButton"
-x = _st("QeImageButton", "Widget.AppCompat.ImageButton", {"android:background": "@drawable/qe_glass_btn"})
+x = _st("QeImageButton", "Widget.AppCompat.ImageButton", {"android:background": "@drawable/qe_glass_btn", "android:stateListAnimator": "@animator/qe_press"})
 if x: _styles += x; _extra["imageButtonStyle"] = "@style/QeImageButton"
 x = _st("QeSpinner", "Widget.AppCompat.Spinner", {"android:background": "@drawable/qe_field",
         "android:popupBackground": "@drawable/qe_popup_bg", "android:paddingLeft": "12dp", "android:paddingRight": "40dp",
@@ -298,12 +381,12 @@ if x: _styles += x; _extra["actionOverflowMenuStyle"] = "@style/QeOverflow"
 x = _st("QeListPopup", "Widget.AppCompat.ListPopupWindow", {"android:popupBackground": "@drawable/qe_popup_bg"})
 if x: _styles += x; _extra["listPopupWindowStyle"] = "@style/QeListPopup"
 
-_dlg = {"android:windowBackground": "@drawable/qe_dialog_bg", "android:textColorPrimary": "@color/qe_text",
+_dlg = {"android:windowBackground": "@drawable/qe_dialog_bg", "android:windowAnimationStyle": "@style/QeDialogAnim", "android:textColorPrimary": "@color/qe_text",
         "android:textColorSecondary": "@color/qe_text2", "colorAccent": "@color/colorAccent",
         **{k: v for k, v in _extra.items() if k in ("buttonStyle", "editTextStyle", "spinnerStyle")}}
 x = _st("QeDialog", "Theme.AppCompat.Dialog.Alert", _dlg)
 if x: _styles += x; _extra["alertDialogTheme"] = "@style/QeDialog"
-_dlgfw = {"android:windowBackground": "@drawable/qe_dialog_bg", "android:textColorPrimary": "@color/qe_text",
+_dlgfw = {"android:windowBackground": "@drawable/qe_dialog_bg", "android:windowAnimationStyle": "@style/QeDialogAnim", "android:textColorPrimary": "@color/qe_text",
           "android:textColorSecondary": "@color/qe_text2", "android:colorAccent": "@color/colorAccent"}
 x = _st("QeDialogFw", "android:style/Theme.Material.Dialog.Alert", _dlgfw)
 if x: _styles += x; _extra["android:alertDialogTheme"] = "@style/QeDialogFw"
@@ -401,10 +484,18 @@ if os.path.exists(lf):
         for k, v in (("android:background", "@drawable/qe_glass_square"),
                      ("android:layout_width", "76dp"), ("android:layout_height", "76dp"),
                      ("android:layout_weight", "0"), ("android:layout_margin", "6dp"),
-                     ("android:padding", "16dp"), ("android:scaleType", "centerInside")):
+                     ("android:padding", "16dp"), ("android:scaleType", "centerInside"),
+                     ("android:stateListAnimator", "@animator/qe_press")):
             tg = set_attr(tg, k, v)
         return tg
     t = re.sub(r"<ImageButton\b[^>]*>", _sq, t)
+    t = re.sub(r"(<android\.support\.v4\.widget\.NestedScrollView\b[^>]*>\s*)(<LinearLayout\b[^>]*>)",
+               lambda m: m.group(1) + set_attr(set_attr(m.group(2), "android:layoutAnimation", "@anim/qe_layout_enter"),
+                                               "android:animateLayoutChanges", "true"), t, count=1)
+    t = re.sub(r'<LinearLayout\b[^>]*android:background="@drawable/border"[^>]*>',
+               lambda m: set_attr(set_attr(m.group(0), "android:animateLayoutChanges", "true"),
+                                  "android:stateListAnimator", "@animator/qe_press_soft"), t)
+    log(f"animations: layoutAnim={t.count('qe_layout_enter')} cards={t.count('qe_press_soft')}")
     if t != o:
         open(lf, "w", encoding="utf-8").write(t)
     log(f"limbo_main.xml patched: toolbar={t.count('qe_glass_bar')} buttons={t.count('qe_glass_square')}")
@@ -554,3 +645,87 @@ if os.path.exists(mf):
         log(f"boost hooks: {hooked} activities")
     else:
         log("boost dex not found: hooks skipped")
+
+
+# ---------- 7. Новые иконки (векторные, в стиле стекла) ----------
+def C(cx, cy, r):
+    return f"M{cx-r},{cy}a{r},{r} 0 1 0 {2*r},0a{r},{r} 0 1 0 {-2*r},0z"
+def RR(x, y, w, h, r):
+    return (f"M{x+r},{y}h{w-2*r}a{r},{r} 0 0 1 {r},{r}v{h-2*r}a{r},{r} 0 0 1 {-r},{r}"
+            f"h{-(w-2*r)}a{r},{r} 0 0 1 {-r},{-r}v{-(h-2*r)}a{r},{r} 0 0 1 {r},{-r}z")
+# роли: B тело (фон + контур), L линии (контур), A акцент-линии, D акцент-заливка
+ICONS = {
+ "cpu": [("B", RR(7,7,10,10,2)), ("D", RR(10,10,4,4,1)),
+         ("L","M9,3v4M12,3v4M15,3v4M9,17v4M12,17v4M15,17v4M3,9h4M3,12h4M3,15h4M17,9h4M17,12h4M17,15h4")],
+ "harddisk": [("B", RR(3,7,18,10,3)), ("L","M6.5,12h6"), ("D", C(17,12,1.2))],
+ "drives": [("B", RR(3,4,18,7,2.5)), ("B", RR(3,13,18,7,2.5)), ("D", C(17,7.5,1)), ("D", C(17,16.5,1)), ("L","M6.5,7.5h5M6.5,16.5h5")],
+ "cdrom": [("B", C(12,12,9)), ("A", C(12,12,2.6)), ("L","M12,5.5a6.5,6.5 0 0 1 6.5,6.5")],
+ "floppy": [("B","M5,3h11l3,3v13a2,2 0 0 1 -2,2h-12a2,2 0 0 1 -2,-2v-14a2,2 0 0 1 2,-2z"), ("A","M8,3v5h7v-5"), ("L","M8,21v-7h8v7")],
+ "sdcard": [("B","M7,2h8l4,4v14a2,2 0 0 1 -2,2h-10a2,2 0 0 1 -2,-2v-16a2,2 0 0 1 2,-2z"), ("A","M10,6v3M13,6v3M16,6v3")],
+ "folder": [("B","M3,7a2,2 0 0 1 2,-2h4l2,2h8a2,2 0 0 1 2,2v8a2,2 0 0 1 -2,2h-14a2,2 0 0 1 -2,-2z"), ("A","M3,10h18")],
+ "screen": [("B", RR(3,4,18,12,2)), ("L","M9,20h6M12,16v4"), ("A","M7,8h6")],
+ "ui": [("B", RR(3,4,18,16,2.5)), ("L","M3,9h18"), ("D", C(6,6.5,0.8)), ("D", C(9,6.5,0.8)), ("A","M7,13h10M7,16h6")],
+ "keyboard": [("B", RR(2,6,20,12,2.5)), ("A","M6,10h.01M9,10h.01M12,10h.01M15,10h.01M18,10h.01M6,13.5h.01M9,13.5h.01M12,13.5h.01M15,13.5h.01M18,13.5h.01"), ("L","M8,16h8")],
+ "mouse": [("B","M12,2.5a5.5,5.5 0 0 1 5.5,5.5v8a5.5,5.5 0 0 1 -11,0v-8a5.5,5.5 0 0 1 5.5,-5.5z"), ("A","M12,2.5v6"), ("L","M6.5,8.5h11")],
+ "network": [("B", C(12,12,9)), ("A","M3,12h18"), ("L","M12,3a14,14 0 0 1 0,18a14,14 0 0 1 0,-18")],
+ "networkcard": [("B", RR(3,6,18,11,2)), ("L","M7,17v3M12,17v3M17,17v3"), ("A","M7,10.5h2M11,10.5h2M15,10.5h2")],
+ "dnsserver": [("B", RR(3,3,18,7,2)), ("B", RR(3,14,18,7,2)), ("D", C(7,6.5,1)), ("D", C(7,17.5,1)), ("L","M11,6.5h6M11,17.5h6M12,10v4")],
+ "audiocard": [("B","M3,9.5v5h4l5,4v-13l-5,4z"), ("A","M15.5,9a4,4 0 0 1 0,6M18,6.5a8,8 0 0 1 0,11")],
+ "bios_chip": [("B", RR(6,3,12,18,2)), ("D", C(12,6.5,1.2)), ("L","M3,8h3M3,12h3M3,16h3M18,8h3M18,12h3M18,16h3"), ("A","M9.5,12h5M9.5,15.5h5")],
+ "machinetype": [("B", RR(3,3,18,18,2.5)), ("D", RR(6.5,6.5,5,5,1)), ("L","M14.5,7.5h3M14.5,10.5h3M6.5,15h11M6.5,18h6")],
+ "arch": [("B","M12,3l9,5l-9,5l-9,-5z"), ("A","M3,12.5l9,5l9,-5"), ("L","M3,16.5l9,5l9,-5")],
+ "advanced": [("L","M4,7h9M19,7h1M4,12h1M11,12h9M4,17h9M19,17h1"), ("B", C(16,7,2.4)), ("B", C(8,12,2.4)), ("B", C(16,17,2.4))],
+ "sysfile": [("B","M6,2.5h8l5,5v14h-13z"), ("L","M14,2.5v5h5"), ("A","M9,12.5h6M9,16.5h6")],
+ "snapshot": [("B","M3,8a2,2 0 0 1 2,-2h2.5l1.5,-2.5h6l1.5,2.5h2a2,2 0 0 1 2,2v10a2,2 0 0 1 -2,2h-14a2,2 0 0 1 -2,-2z"), ("A", C(12,13,3.6))],
+ "refresh": [("L","M20,12a8,8 0 1 1 -2.4,-5.7"), ("A","M20,4v5h-5")],
+ "reset": [("L","M19.5,12a7.5,7.5 0 1 1 -2.2,-5.3"), ("A","M19.5,4.5v4.8h-4.8"), ("D", C(12,12,1.6))],
+ "play": [("B","M8,5.5v13l11,-6.5z"), ("A","M8,5.5v13l11,-6.5z")],
+ "stop": [("B", RR(6,6,12,12,2.5)), ("A", RR(6,6,12,12,2.5))],
+ "pause": [("B", RR(6,5,4,14,1.5)), ("B", RR(14,5,4,14,1.5))],
+ "close": [("A","M6,6l12,12M18,6l-12,12")],
+ "exportvms": [("A","M12,15V3M8,7l4,-4l4,4"), ("L","M5,13v6a1,1 0 0 0 1,1h12a1,1 0 0 0 1,-1v-6")],
+ "importvms": [("A","M12,3v12M8,11l4,4l4,-4"), ("L","M5,13v6a1,1 0 0 0 1,1h12a1,1 0 0 0 1,-1v-6")],
+ "help": [("B", C(12,12,9)), ("L", C(12,12,3.8)), ("A","M5.6,5.6l3.7,3.7M14.7,14.7l3.7,3.7M18.4,5.6l-3.7,3.7M9.3,14.7l-3.7,3.7")],
+ "install": [("A","M12,3v11M8,10l4,4l4,-4"), ("B","M4,15v4a1,1 0 0 0 1,1h14a1,1 0 0 0 1,-1v-4z")],
+ "on": [("T","M12,2.8a6.2,6.2 0 0 0 -3.6,11.3v1.4h7.2v-1.4a6.2,6.2 0 0 0 -3.6,-11.3z"), ("A","M9,18.5h6M10.2,21.2h3.6"), ("D","M12,6.2a3,3 0 0 1 3,3")],
+ "off": [("L","M12,2.8a6.2,6.2 0 0 0 -3.6,11.3v1.4h7.2v-1.4a6.2,6.2 0 0 0 -3.6,-11.3z"), ("L","M9,18.5h6M10.2,21.2h3.6")],
+ "shutdown": [("A","M12,3v9"), ("L","M17.5,6.5a8,8 0 1 1 -11,0")],
+ "settings": [("B", C(12,12,3.2)), ("L","M12,2.5v3M12,18.5v3M2.5,12h3M18.5,12h3M5.3,5.3l2.1,2.1M16.6,16.6l2.1,2.1M18.7,5.3l-2.1,2.1M7.4,16.6l-2.1,2.1"), ("A", C(12,12,7))],
+ "delete": [("B","M6,7h12l-1,13a1,1 0 0 1 -1,1h-8a1,1 0 0 1 -1,-1z"), ("L","M4,7h16M9,7v-2a1,1 0 0 1 1,-1h4a1,1 0 0 1 1,1v2"), ("A","M10,11v6M14,11v6")],
+ "savestate": [("B","M5,3h11l3,3v13a2,2 0 0 1 -2,2h-12a2,2 0 0 1 -2,-2v-14a2,2 0 0 1 2,-2z"), ("A","M8,3v5h7v-5"), ("D", C(12,15,2.4))],
+ "screen_shot": [("L","M4,8V6a2,2 0 0 1 2,-2h2M16,4h2a2,2 0 0 1 2,2v2M20,16v2a2,2 0 0 1 -2,2h-2M8,20H6a2,2 0 0 1 -2,-2v-2"), ("A", C(12,12,3.4))],
+ "exit": [("L","M10,4H6a2,2 0 0 0 -2,2v12a2,2 0 0 0 2,2h4"), ("A","M15,8l4,4l-4,4M19,12H9")],
+}
+SIZES = {"close": 24, "help": 40, "install": 40, "on": 40, "off": 40, "pause": 32, "shutdown": 32,
+         "settings": 32, "delete": 32, "savestate": 32, "screen_shot": 32, "exit": 32, "refresh": 32,
+         "exportvms": 40, "importvms": 40}
+STROKE, ACC, FILL = "#EAF0FF", "#00E5C3", "#557C5CFF"
+def vector(name):
+    sz = SIZES.get(name, 48)
+    out = [f'<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="{sz}dp" android:height="{sz}dp" android:viewportWidth="24" android:viewportHeight="24">']
+    for role, d in ICONS[name]:
+        if role == "B":
+            a = f'android:fillColor="{FILL}" android:strokeColor="{STROKE}" android:strokeWidth="1.5"'
+        elif role == "T":
+            a = f'android:fillColor="#8800E5C3" android:strokeColor="{STROKE}" android:strokeWidth="1.5"'
+        elif role == "L":
+            a = f'android:strokeColor="{STROKE}" android:strokeWidth="1.5"'
+        elif role == "A":
+            a = f'android:strokeColor="{ACC}" android:strokeWidth="1.7"'
+        else:
+            a = f'android:fillColor="{ACC}"'
+        extra = ' android:strokeLineCap="round" android:strokeLineJoin="round"' if role != "D" else ""
+        out.append(f'    <path android:pathData="{d}" {a}{extra}/>')
+    out.append("</vector>")
+    return "\n".join(out) + "\n"
+
+_n = 0
+for _name in ICONS:
+    for _old in glob.glob(f"{W}/res/drawable*/{_name}.png") + glob.glob(f"{W}/res/drawable*/{_name}.webp"):
+        try:
+            os.remove(_old)
+        except OSError:
+            pass
+    open(f"{W}/res/drawable/{_name}.xml", "w", encoding="utf-8").write(HDR + vector(_name))
+    _n += 1
+log(f"icons: {_n} vector icons written")
