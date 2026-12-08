@@ -24,15 +24,22 @@ jobs:
 
       - name: Decode base APK
         run: |
-          if [ -f QemuEmulator.zip ]; then
-            unzip -p QemuEmulator.zip QemuEmulator/base/LimboX86VNC.apk > base.apk
-          else
-            cp "$(ls LimboX86VNC.* | head -1)" base.apk
-          fi
+          cp "$(ls LimboX86VNC.* | head -1)" base.apk
           java -jar apktool.jar d -f -o work base.apk
 
       - name: Apply QemuEmulator patch
         run: python3 patch.py work
+
+      - name: Dump hints (for next patch)
+        run: |
+          mkdir -p dump
+          grep -rn -B2 -A4 -E 'tb-size|thread=multi|"-cpu"|"-smp"|"-machine"|"-bios"|"-vga"' work/smali* 2>/dev/null | head -c 400000 > dump/hints.txt || true
+          (cd work && zip -qr ../dump/res.zip res -x '*.png' -x '*.webp') || true
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dump
+          path: dump
 
       - name: Build
         run: |
@@ -40,12 +47,20 @@ jobs:
           java -jar apktool.jar b -o out/unsigned.apk work
 
       - name: Align and sign
+        env:
+          KS_B64: ${{ secrets.KEYSTORE_B64 }}
+          KS_PASS: ${{ secrets.KEYSTORE_PASS }}
         run: |
           BT=$(ls -d $ANDROID_HOME/build-tools/* | sort -V | tail -1)
-          keytool -genkeypair -keystore release.jks -alias qemuemu -keyalg RSA -keysize 2048 \
-            -validity 10000 -storepass qemuemu123 -keypass qemuemu123 -dname "CN=QemuEmulator"
+          if [ -n "$KS_B64" ]; then
+            echo "$KS_B64" | base64 -d > release.jks; PASS="$KS_PASS"; ALIAS=qemuemu
+          else
+            PASS=qemuemu123; ALIAS=qemuemu
+            keytool -genkeypair -keystore release.jks -alias $ALIAS -keyalg RSA -keysize 2048 \
+              -validity 10000 -storepass $PASS -keypass $PASS -dname "CN=QemuEmulator"
+          fi
           $BT/zipalign -p -f 4 out/unsigned.apk out/aligned.apk
-          $BT/apksigner sign --ks release.jks --ks-key-alias qemuemu --ks-pass pass:qemuemu123 \
+          $BT/apksigner sign --ks release.jks --ks-key-alias $ALIAS --ks-pass pass:$PASS \
             --out out/QemuEmulator.apk out/aligned.apk
           $BT/apksigner verify out/QemuEmulator.apk
 
