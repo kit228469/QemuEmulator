@@ -26,6 +26,7 @@ import android.widget.CheckBox;
 import android.widget.CompoundButton;
 import android.widget.EditText;
 import android.widget.Spinner;
+import android.widget.SpinnerAdapter;
 
 import java.io.BufferedReader;
 import java.io.File;
@@ -324,7 +325,65 @@ public final class PerfBoost {
         });
     }
 
+    /** Наш BIOS должен стоять в списке «BIOS» последним (после edk2-*.fd). */
+    static final String MY_BIOS = "bios-qemuemulator-bootmenu.bin";
+
+    static List<String> biosOrder(List<String> cur) {
+        List<String> out = new ArrayList<String>();
+        for (String s : cur) {
+            if (!MY_BIOS.equals(s)) out.add(s);
+        }
+        out.add(MY_BIOS);
+        return out;
+    }
+
+    private static void fixBios(Spinner sp) {
+        try {
+            SpinnerAdapter ad = sp.getAdapter();
+            if (ad == null || ad.getCount() == 0) return;
+            int n = ad.getCount();
+            if (MY_BIOS.equals(String.valueOf(ad.getItem(n - 1)))) return;
+            List<String> cur = new ArrayList<String>();
+            for (int i = 0; i < n; i++) {
+                cur.add(String.valueOf(ad.getItem(i)));
+            }
+            Object sel = sp.getSelectedItem();
+            String selName = sel == null ? null : String.valueOf(sel);
+            List<String> items = biosOrder(cur);
+            String pkg = sp.getContext().getPackageName();
+            int item = sp.getContext().getResources().getIdentifier("custom_spinner_item", "layout", pkg);
+            int drop = sp.getContext().getResources().getIdentifier("custom_spinner_dropdown_item", "layout", pkg);
+            ArrayAdapter<String> na = new ArrayAdapter<String>(sp.getContext(),
+                    item != 0 ? item : android.R.layout.simple_spinner_item, items);
+            na.setDropDownViewResource(drop != 0 ? drop : android.R.layout.simple_spinner_dropdown_item);
+            sp.setAdapter(na);
+            if (selName != null) {
+                int idx = items.indexOf(selName);
+                if (idx >= 0) sp.setSelection(idx, false);
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static void keepBiosLast(final Activity a) {
+        int id = findId(a, "biosval");
+        if (id == 0) return;
+        View v = a.findViewById(id);
+        if (!(v instanceof Spinner)) return;
+        final Spinner sp = (Spinner) v;
+        sp.post(new Runnable() {
+            public void run() {
+                fixBios(sp);
+                if (sp.isAttachedToWindow()) sp.postDelayed(this, 1500);
+            }
+        });
+    }
+
     private static void bindControls(final Activity a) {
+        try {
+            keepBiosLast(a);
+        } catch (Throwable ignored) {
+        }
         // 1. максимальный приоритет (общий для приложения)
         int idBoost = findId(a, "qe_boost_val");
         if (idBoost != 0) {
