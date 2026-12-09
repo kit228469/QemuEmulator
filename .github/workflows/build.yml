@@ -73,18 +73,30 @@ jobs:
             echo "no boost dex"
           fi
 
+      - name: Restore signing key
+        uses: actions/cache@v4
+        with:
+          path: release.jks
+          key: qemuemu-keystore-v1
+
       - name: Align and sign
         env:
           KS_B64: ${{ secrets.KEYSTORE_B64 }}
           KS_PASS: ${{ secrets.KEYSTORE_PASS }}
         run: |
           BT=$(ls -d $ANDROID_HOME/build-tools/* | sort -V | tail -1)
+          ALIAS=qemuemu
           if [ -n "$KS_B64" ]; then
-            echo "$KS_B64" | base64 -d > release.jks; PASS="$KS_PASS"; ALIAS=qemuemu
+            echo "$KS_B64" | base64 -d > release.jks; PASS="$KS_PASS"
           else
-            PASS=qemuemu123; ALIAS=qemuemu
-            keytool -genkeypair -keystore release.jks -alias $ALIAS -keyalg RSA -keysize 2048 \
-              -validity 10000 -storepass $PASS -keypass $PASS -dname "CN=QemuEmulator"
+            PASS=qemuemu123
+            if [ ! -f release.jks ]; then
+              keytool -genkeypair -keystore release.jks -alias $ALIAS -keyalg RSA -keysize 2048 \
+                -validity 10000 -storepass $PASS -keypass $PASS -dname "CN=QemuEmulator"
+              echo "NEW signing key created"
+            else
+              echo "Signing key restored from cache"
+            fi
           fi
           $BT/zipalign -p -f 4 out/unsigned.apk out/aligned.apk
           $BT/apksigner sign --ks release.jks --ks-key-alias $ALIAS --ks-pass pass:$PASS \
@@ -95,3 +107,8 @@ jobs:
         with:
           name: QemuEmulator-apk
           path: out/QemuEmulator.apk
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: signing-key-backup
+          path: release.jks
