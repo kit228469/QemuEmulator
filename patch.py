@@ -396,26 +396,23 @@ open(f"{W}/res/values/qe_styles.xml", "w", encoding="utf-8").write(
 EXTRA = _extra
 log(f"glass styles: {sorted(EXTRA)}")
 
-_p = f"{W}/res/layout/custom_spinner_dropdown_item.xml"
-if os.path.exists(_p):
+def _dd(m):
+    tg = m.group(0)
+    for k, v in (("android:background", "@drawable/qe_dropdown_item"), ("android:paddingLeft", "20dp"),
+                 ("android:paddingRight", "20dp"), ("android:textSize", "16sp"), ("android:gravity", "center_vertical")):
+        tg = set_attr(tg, k, v)
+    return tg
+for _p in glob.glob(f"{W}/res/layout*/custom_spinner_dropdown_item.xml"):
     _t = open(_p, encoding="utf-8").read()
-    def _dd(m):
-        tg = m.group(0)
-        for k, v in (("android:background", "@drawable/qe_dropdown_item"), ("android:paddingLeft", "20dp"),
-                     ("android:paddingRight", "20dp"), ("android:textSize", "16sp"), ("android:gravity", "center_vertical")):
-            tg = set_attr(tg, k, v)
-        return tg
     _t = re.sub(r"<CheckedTextView\b[^>]*>", _dd, _t)
     open(_p, "w", encoding="utf-8").write(_t)
-    log("dropdown item layout patched")
+    log(f"dropdown item layout patched: {os.path.relpath(_p, W)}")
 
 # заголовок списка ссылок: серо-голубой -> стекло
-for _l in ("links_list.xml",):
-    _p = f"{W}/res/layout/{_l}"
-    if os.path.exists(_p):
-        _t = open(_p, encoding="utf-8").read()
-        _t2 = _t.replace('android:background="#ff708090"', 'android:background="@drawable/qe_glass_bar"')
-        if _t2 != _t: open(_p, "w", encoding="utf-8").write(_t2)
+for _p in glob.glob(f"{W}/res/layout*/links_list.xml"):
+    _t = open(_p, encoding="utf-8").read()
+    _t2 = _t.replace('android:background="#ff708090"', 'android:background="@drawable/qe_glass_bar"')
+    if _t2 != _t: open(_p, "w", encoding="utf-8").write(_t2)
 
 # ---------- 3. Стили: все values*/styles.xml ----------
 def norm(p):
@@ -474,8 +471,7 @@ def set_attr(tag, name, value):
         return re.sub(rf'(\s{name}=")[^"]*(")', rf"\g<1>{value}\g<2>", tag, count=1)
     return re.sub(r"^(<[\w.]+)", rf'\g<1> {name}="{value}"', tag, count=1)
 
-lf = f"{W}/res/layout/limbo_main.xml"
-if os.path.exists(lf):
+for lf in glob.glob(f"{W}/res/layout*/limbo_main.xml"):
     t = open(lf, encoding="utf-8").read(); o = t
     t = re.sub(r"<android\.support\.v7\.widget\.Toolbar\b[^>]*>",
                lambda m: set_attr(m.group(0), "android:background", "@drawable/qe_glass_bar"), t)
@@ -498,9 +494,7 @@ if os.path.exists(lf):
     log(f"animations: layoutAnim={t.count('qe_layout_enter')} cards={t.count('qe_press_soft')}")
     if t != o:
         open(lf, "w", encoding="utf-8").write(t)
-    log(f"limbo_main.xml patched: toolbar={t.count('qe_glass_bar')} buttons={t.count('qe_glass_square')}")
-else:
-    log("limbo_main.xml not found")
+    log(f"{os.path.relpath(lf, W)} patched: toolbar={t.count('qe_glass_bar')} buttons={t.count('qe_glass_square')}")
 
 # ---------- 4. Иконка QEMU ----------
 SVG_URLS = [
@@ -731,8 +725,7 @@ for _name in ICONS:
 log(f"icons: {_n} vector icons written")
 
 # ---------- 8. Переключатели в разделе «Дополнительно» ----------
-_lf = f"{W}/res/layout/limbo_main.xml"
-if os.path.exists(_lf):
+for _lf in glob.glob(f"{W}/res/layout*/limbo_main.xml"):
     _t = open(_lf, encoding="utf-8").read()
     _m = re.search(r'<LinearLayout\b[^>]*android:id="@id/extraparamsl"[^>]*>', _t)
     def _row(cid, title, hint):
@@ -750,13 +743,13 @@ if os.path.exists(_lf):
             f'android:layout_width="match_parent" android:layout_height="wrap_content" android:text="{hint}"/>\n'
             '</LinearLayout>\n')
     if _m and "qe_boost_val" not in _t:
-        _ins = (_row("qe_boost_val", "Максимальный приоритет",
+        _ins = (_row("qe_boost_val", "Максимальный приоритет (ускорение)",
                      "Высокий приоритет потоков эмулятора, экран не гаснет, процессор не засыпает")
                 + _row("qe_fast_val", "Быстрая загрузка систем",
                        "Для выбранной машины: без меню загрузки, без HPET, увеличенный кэш TCG. "
                        "Добавляет параметры в Extra params"))
         _t = _t[:_m.start()] + _ins + _t[_m.start():]
         open(_lf, "w", encoding="utf-8").write(_t)
-        log("advanced: boost + fast boot switches added")
+        log(f"advanced switches added: {os.path.relpath(_lf, W)}")
     else:
-        log("advanced: extraparamsl not found, switches skipped")
+        log(f"advanced: extraparamsl not found in {os.path.relpath(_lf, W)}")
