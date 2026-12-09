@@ -20,9 +20,12 @@ import android.view.WindowManager;
 import android.view.animation.AccelerateInterpolator;
 import android.view.animation.DecelerateInterpolator;
 import android.view.animation.OvershootInterpolator;
+import android.widget.AdapterView;
+import android.widget.ArrayAdapter;
 import android.widget.CheckBox;
 import android.widget.CompoundButton;
 import android.widget.EditText;
+import android.widget.Spinner;
 
 import java.io.BufferedReader;
 import java.io.File;
@@ -41,7 +44,19 @@ import java.util.Set;
  */
 public final class PerfBoost {
     /** Параметры QEMU для быстрой загрузки (добавляются в «Extra params» виртуальной машины). */
-    static final String FAST = "-boot menu=off,strict=off -no-hpet -tb-size 256";
+    static final String FAST = "-boot menu=off,strict=off -no-hpet";
+
+    /** Профили производительности: подставляются в Extra params выбранной виртуальной машины. */
+    static final String[] PROFILE_NAMES = {
+            "Не выбран", "Windows 10 / 11", "Windows 7 / 8", "Windows XP / 2000",
+            "Windows 98 / ME / DOS", "Linux"};
+    static final String[] PROFILE_ARGS = {
+            "",
+            "-cpu max -no-hpet -tb-size 512 -rtc base=localtime,clock=host",
+            "-cpu Nehalem -no-hpet -tb-size 256 -rtc base=localtime,clock=host",
+            "-cpu pentium3 -no-hpet -tb-size 128 -rtc base=localtime,clock=host",
+            "-cpu pentium2 -no-acpi -no-hpet -tb-size 64 -rtc base=localtime,clock=host",
+            "-cpu max -no-hpet -tb-size 512 -rtc base=utc"};
 
     private static final String PREFS = "qemuemu_boost";
     private static final Object LOCK = new Object();
@@ -251,6 +266,64 @@ public final class PerfBoost {
         return t.replace(FAST, " ").replaceAll("\\s+", " ").trim();
     }
 
+    static int detectProfile(String t) {
+        for (int i = 1; i < PROFILE_ARGS.length; i++) {
+            if (t.contains(PROFILE_ARGS[i])) return i;
+        }
+        return 0;
+    }
+
+    static String withProfile(String cur, int pos) {
+        String t = cur;
+        for (int i = 1; i < PROFILE_ARGS.length; i++) {
+            t = t.replace(PROFILE_ARGS[i], " ");
+        }
+        t = t.replaceAll("\\s+", " ").trim();
+        if (pos > 0 && pos < PROFILE_ARGS.length) {
+            t = t.length() == 0 ? PROFILE_ARGS[pos] : t + " " + PROFILE_ARGS[pos];
+        }
+        return t;
+    }
+
+    private static void bindProfile(final Activity a, final EditText et) {
+        int id = findId(a, "qe_profile_val");
+        if (id == 0) return;
+        View v = a.findViewById(id);
+        if (!(v instanceof Spinner)) return;
+        final Spinner sp = (Spinner) v;
+        String pkg = a.getPackageName();
+        int item = a.getResources().getIdentifier("custom_spinner_item", "layout", pkg);
+        int drop = a.getResources().getIdentifier("custom_spinner_dropdown_item", "layout", pkg);
+        ArrayAdapter<String> ad = new ArrayAdapter<String>(a,
+                item != 0 ? item : android.R.layout.simple_spinner_item, PROFILE_NAMES);
+        ad.setDropDownViewResource(drop != 0 ? drop : android.R.layout.simple_spinner_dropdown_item);
+        sp.setAdapter(ad);
+        sp.setSelection(detectProfile(et.getText().toString()), false);
+        sp.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+            public void onItemSelected(AdapterView<?> parent, View view, int pos, long rowId) {
+                String cur = et.getText().toString();
+                if (detectProfile(cur) == pos) return;
+                String next = withProfile(cur, pos);
+                if (!next.equals(cur)) et.setText(next);
+            }
+
+            public void onNothingSelected(AdapterView<?> parent) {
+            }
+        });
+        et.addTextChangedListener(new TextWatcher() {
+            public void beforeTextChanged(CharSequence s, int start, int count, int after) {
+            }
+
+            public void onTextChanged(CharSequence s, int start, int before, int count) {
+            }
+
+            public void afterTextChanged(Editable e) {
+                int idx = detectProfile(e.toString());
+                if (sp.getSelectedItemPosition() != idx) sp.setSelection(idx, false);
+            }
+        });
+    }
+
     private static void bindControls(final Activity a) {
         // 1. максимальный приоритет (общий для приложения)
         int idBoost = findId(a, "qe_boost_val");
@@ -270,9 +343,12 @@ public final class PerfBoost {
         // 2. быстрая загрузка (для выбранной виртуальной машины: правит поле Extra params)
         int idFast = findId(a, "qe_fast_val");
         int idExtra = findId(a, "extraparamsval");
-        if (idFast != 0 && idExtra != 0) {
-            View fv = a.findViewById(idFast);
+        if (idExtra != 0) {
+            View fv = idFast != 0 ? a.findViewById(idFast) : null;
             View ev = a.findViewById(idExtra);
+            if (ev instanceof EditText) {
+                bindProfile(a, (EditText) ev);
+            }
             if (fv instanceof CheckBox && ev instanceof EditText) {
                 final CheckBox fc = (CheckBox) fv;
                 final EditText et = (EditText) ev;

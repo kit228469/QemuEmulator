@@ -596,7 +596,22 @@ c = 0
 for f in (os.listdir(src) if os.path.isdir(src) else []):
     if f.startswith("."): continue
     shutil.copy(os.path.join(src, f), dst); c += 1
+# BIOS/UEFI-файлы, загруженные прямо в корень репозитория (bios*.bin / *.rom / *.fd)
+for f in os.listdir(HERE):
+    fl = f.lower()
+    if os.path.isfile(os.path.join(HERE, f)) and ((fl.startswith("bios") and fl.endswith((".bin", ".rom", ".fd"))) or fl.endswith(".fd")):
+        shutil.copy(os.path.join(HERE, f), dst); c += 1; log(f"custom BIOS added: {f}")
 log(f"extra roms copied: {c}")
+
+# версия приложения +1: чтобы Limbo заново установил файлы из assets (в т.ч. BIOS)
+_y = f"{W}/apktool.yml"
+if os.path.exists(_y):
+    _t = open(_y, encoding="utf-8").read()
+    _m = re.search(r"versionCode:\s*'?(\d+)'?", _t)
+    if _m:
+        _t = _t[:_m.start()] + f"versionCode: '{int(_m.group(1)) + 1}'" + _t[_m.end():]
+        open(_y, "w", encoding="utf-8").write(_t)
+        log(f"versionCode -> {int(_m.group(1)) + 1}")
 
 # ---------- 6. Boost: манифест + хуки в активности ----------
 mf = f"{W}/AndroidManifest.xml"
@@ -742,14 +757,28 @@ for _lf in glob.glob(f"{W}/res/layout*/limbo_main.xml"):
             f'    <TextView android:textSize="12sp" android:textColor="@color/qe_text2" '
             f'android:layout_width="match_parent" android:layout_height="wrap_content" android:text="{hint}"/>\n'
             '</LinearLayout>\n')
+    def _profile_row():
+        return (
+            '<LinearLayout android:orientation="vertical" android:padding="10dp" '
+            'android:layout_width="match_parent" android:layout_height="wrap_content">\n'
+            '    <TextView android:textSize="16sp" android:textStyle="bold" android:layout_width="match_parent" '
+            'android:layout_height="wrap_content" android:text="Профиль производительности"/>\n'
+            '    <Spinner android:id="@+id/qe_profile_val" android:layout_width="match_parent" '
+            'android:layout_height="wrap_content"/>\n'
+            '    <TextView android:textSize="12sp" android:textColor="@color/qe_text2" '
+            'android:layout_width="match_parent" android:layout_height="wrap_content" '
+            'android:text="Подставляет параметры QEMU под систему в Extra params этой машины (процессор, таймеры, кэш TCG)"/>\n'
+            '</LinearLayout>\n')
     if _m and "qe_boost_val" not in _t:
-        _ins = (_row("qe_boost_val", "Максимальный приоритет (ускорение)",
+        _ins = (_profile_row() + _row("qe_boost_val", "Максимальный приоритет (ускорение)",
                      "Высокий приоритет потоков эмулятора, экран не гаснет, процессор не засыпает")
                 + _row("qe_fast_val", "Быстрая загрузка систем",
-                       "Для выбранной машины: без меню загрузки, без HPET, увеличенный кэш TCG. "
+                       "Для выбранной машины: без меню загрузки BIOS и без таймера HPET. "
                        "Добавляет параметры в Extra params"))
         _t = _t[:_m.start()] + _ins + _t[_m.start():]
         open(_lf, "w", encoding="utf-8").write(_t)
         log(f"advanced switches added: {os.path.relpath(_lf, W)}")
+    elif "qe_boost_val" in _t:
+        log(f"advanced switches already present: {os.path.relpath(_lf, W)}")
     else:
         log(f"advanced: extraparamsl not found in {os.path.relpath(_lf, W)}")
