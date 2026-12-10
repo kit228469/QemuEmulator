@@ -807,12 +807,26 @@ for _lf in glob.glob(f"{W}/res/layout*/limbo_main.xml"):
             'android:layout_width="match_parent" android:layout_height="wrap_content" '
             'android:text="Как Easy Install в VMware: имя, пароль, язык, редакция — и Windows ставится сама. Нужен ISO Windows и пустой диск. Linux ставится вручную"/>\n'
             '</LinearLayout>\n')
+    def _live_row():
+        return (
+            '<LinearLayout android:orientation="vertical" android:padding="10dp" '
+            'android:layout_width="match_parent" android:layout_height="wrap_content">\n'
+            '    <Button android:id="@+id/qe_live_btn" android:layout_width="match_parent" '
+            'android:layout_height="wrap_content" android:text="Запустить систему без установки (Live)"/>\n'
+            '    <TextView android:textSize="12sp" android:textColor="@color/qe_text2" '
+            'android:layout_width="match_parent" android:layout_height="wrap_content" '
+            'android:text="Выберите образ ISO — система загрузится прямо с него, без установки и без диска. Есть режим без следов и список официальных сайтов с образами"/>\n'
+            '</LinearLayout>\n')
     if _m and "qe_boost_val" not in _t:
-        _ins = (_easy_row() + _auto_row() + _profile_row() + _row("qe_boost_val", "Максимальный приоритет (ускорение)",
+        _ins = (_live_row() + _easy_row() + _auto_row() + _profile_row() + _row("qe_boost_val", "Максимальный приоритет (ускорение)",
                      "Высокий приоритет потоков эмулятора, экран не гаснет, процессор не засыпает")
                 + _row("qe_fast_val", "Быстрая загрузка систем",
                        "Для выбранной машины: без меню загрузки BIOS и без таймера HPET. "
                        "Добавляет параметры в Extra params")
+                + _row("qe_share_val", "Общая папка с телефоном",
+                       "Папка QemuEmulator/Share на телефоне видна в Windows как отдельный диск. Удобно переносить файлы и установщики. Размер до ~500 МБ")
+                + _row("qe_sharerw_val", "Разрешить запись из системы",
+                       "Экспериментально: система сможет сохранять файлы в эту папку. Не меняйте папку на телефоне, пока машина запущена")
                 + _row("qe_mon_val", "Монитор производительности",
                        "В окне машины: загрузка процессора, главный поток, память, температура и перегрев"))
         _t = _t[:_m.start()] + _ins + _t[_m.start():]

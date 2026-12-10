@@ -17,9 +17,12 @@ import android.graphics.Color;
 import android.graphics.Typeface;
 import android.os.Build;
 import android.os.Debug;
+import android.net.Uri;
+import android.os.Environment;
 import android.os.PerformanceHintManager;
 import android.os.PowerManager;
 import android.os.Process;
+import android.system.Os;
 import android.text.Editable;
 import android.text.TextWatcher;
 import android.view.Gravity;
@@ -86,6 +89,7 @@ public final class PerfBoost {
 
     public static void apply(Activity a) {
         transitions(a);
+        setTmpDir(a);
         try {
             a.getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         } catch (Throwable ignored) {
@@ -725,12 +729,12 @@ public final class PerfBoost {
 
     static String withEasy(String cur, String isoPath, boolean on) {
         String t = cur;
-        int i = t.indexOf("-device ahci,id=qeahci");
+        int i = t.indexOf("-device ahci,id=qeahci -drive");
         while (i >= 0) {
             int endMark = t.indexOf("bus=qeahci.0", i);
             if (endMark < 0) break;
             t = (t.substring(0, i) + " " + t.substring(endMark + "bus=qeahci.0".length())).trim();
-            i = t.indexOf("-device ahci,id=qeahci");
+            i = t.indexOf("-device ahci,id=qeahci -drive");
         }
         t = t.replaceAll("\\s+", " ").trim();
         if (on) t = t.length() == 0 ? easyArgs(isoPath) : t + " " + easyArgs(isoPath);
@@ -865,6 +869,374 @@ public final class PerfBoost {
         }
     }
 
+    // ------------------------------------------------ общая папка телефон <-> система
+
+    static String shareArgs(String path, boolean rw) {
+        return "-device ahci,id=qeahci2 -drive if=none,id=qeshare,format=raw,file=fat:" + (rw ? "rw:" : "") + path
+                + " -device ide-hd,drive=qeshare,bus=qeahci2.0";
+    }
+
+    static boolean hasShare(String t) {
+        return t.contains("-device ahci,id=qeahci2 -drive");
+    }
+
+    static boolean shareIsRw(String t) {
+        return t.contains("file=fat:rw:");
+    }
+
+    static String withShare(String cur, String path, boolean on, boolean rw) {
+        String t = cur;
+        int i = t.indexOf("-device ahci,id=qeahci2 -drive");
+        while (i >= 0) {
+            int endMark = t.indexOf("bus=qeahci2.0", i);
+            if (endMark < 0) break;
+            t = (t.substring(0, i) + " " + t.substring(endMark + "bus=qeahci2.0".length())).trim();
+            i = t.indexOf("-device ahci,id=qeahci2 -drive");
+        }
+        t = t.replaceAll("\\s+", " ").trim();
+        if (on) t = t.length() == 0 ? shareArgs(path, rw) : t + " " + shareArgs(path, rw);
+        return t;
+    }
+
+    /** Папка QemuEmulator/Share в памяти телефона (если нет доступа — каталог приложения). */
+    private static File shareDir(Activity a) {
+        try {
+            File d = new File(Environment.getExternalStorageDirectory(), "QemuEmulator/Share");
+            if ((d.isDirectory() || d.mkdirs()) && d.canWrite()) return d;
+        } catch (Throwable ignored) {
+        }
+        try {
+            File d = new File(a.getExternalFilesDir(null), "Share");
+            if (d.isDirectory() || d.mkdirs()) return d;
+        } catch (Throwable ignored) {
+        }
+        File d = new File(a.getFilesDir(), "Share");
+        d.mkdirs();
+        return d;
+    }
+
+    private static void bindShare(final Activity a, final EditText et) {
+        int idS = findId(a, "qe_share_val");
+        int idR = findId(a, "qe_sharerw_val");
+        if (idS == 0 || et == null) return;
+        View sv = a.findViewById(idS);
+        View rv = idR != 0 ? a.findViewById(idR) : null;
+        if (!(sv instanceof CheckBox)) return;
+        final CheckBox cs = (CheckBox) sv;
+        final CheckBox cr = rv instanceof CheckBox ? (CheckBox) rv : null;
+        final boolean[] sync = {false};
+
+        String t0 = et.getText().toString();
+        sync[0] = true;
+        cs.setChecked(hasShare(t0));
+        if (cr != null && hasShare(t0)) cr.setChecked(shareIsRw(t0));
+        sync[0] = false;
+
+        final CompoundButton.OnCheckedChangeListener apply = new CompoundButton.OnCheckedChangeListener() {
+            public void onCheckedChanged(CompoundButton b, boolean unused) {
+                if (sync[0]) return;
+                try {
+                    String cur = et.getText().toString();
+                    boolean on = cs.isChecked();
+                    boolean rw = cr != null && cr.isChecked();
+                    String path = shareDir(a).getAbsolutePath();
+                    String next = withShare(cur, path, on, rw);
+                    if (!next.equals(cur)) et.setText(next);
+                    if (on && b == cs) {
+                        Toast.makeText(a, "Общая папка: " + path
+                                + "\nВ системе появится новый диск", Toast.LENGTH_LONG).show();
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
+        };
+        cs.setOnCheckedChangeListener(apply);
+        if (cr != null) cr.setOnCheckedChangeListener(apply);
+
+        et.addTextChangedListener(new TextWatcher() {
+            public void beforeTextChanged(CharSequence s, int start, int count, int after) {
+            }
+
+            public void onTextChanged(CharSequence s, int start, int before, int count) {
+            }
+
+            public void afterTextChanged(Editable e) {
+                String t = e.toString();
+                boolean has = hasShare(t);
+                sync[0] = true;
+                if (cs.isChecked() != has) cs.setChecked(has);
+                if (cr != null && has && cr.isChecked() != shareIsRw(t)) cr.setChecked(shareIsRw(t));
+                sync[0] = false;
+            }
+        });
+    }
+
+    // ------------------------------------- запуск систем без установки (Live-режим)
+
+    static String liveArgs(String isoPath) {
+        return "-device ahci,id=qelive -drive if=none,id=qelive0,media=cdrom,readonly=on,file=" + isoPath
+                + " -device ide-cd,drive=qelive0,bus=qelive.0,bootindex=0";
+    }
+
+    static boolean hasLive(String t) {
+        return t.contains("-device ahci,id=qelive -drive");
+    }
+
+    /** Убирает/добавляет Live-образ и токен -snapshot («без сохранения изменений»). */
+    static String withLive(String cur, String isoPath, boolean on, boolean snapshot) {
+        String t = cur;
+        int i = t.indexOf("-device ahci,id=qelive -drive");
+        while (i >= 0) {
+            int endMark = t.indexOf("bootindex=0", i);
+            if (endMark < 0) break;
+            t = (t.substring(0, i) + " " + t.substring(endMark + "bootindex=0".length())).trim();
+            i = t.indexOf("-device ahci,id=qelive -drive");
+        }
+        StringBuilder b = new StringBuilder();
+        for (String tok : t.split("\\s+")) {
+            if (tok.length() == 0 || tok.equals("-snapshot")) continue;
+            if (b.length() > 0) b.append(' ');
+            b.append(tok);
+        }
+        t = b.toString();
+        if (on) {
+            t = t.length() == 0 ? liveArgs(isoPath) : t + " " + liveArgs(isoPath);
+            if (snapshot) t = t + " -snapshot";
+        }
+        return t;
+    }
+
+    static boolean hasSnapshot(String t) {
+        for (String tok : t.split("\\s+")) {
+            if (tok.equals("-snapshot")) return true;
+        }
+        return false;
+    }
+
+    /** QEMU пишет временные файлы режима -snapshot в TMPDIR; на Android /tmp нет. */
+    private static void setTmpDir(Activity a) {
+        try {
+            Os.setenv("TMPDIR", a.getCacheDir().getAbsolutePath(), true);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    static String sizeText(long bytes) {
+        if (bytes >= 1024L * 1024L * 1024L) return (bytes * 10 / (1024L * 1024L * 1024L)) / 10.0 + " ГБ";
+        return (bytes / (1024L * 1024L)) + " МБ";
+    }
+
+    private static boolean isImage(String name) {
+        String n = name.toLowerCase();
+        return n.endsWith(".iso") || n.endsWith(".img");
+    }
+
+    interface PickCallback {
+        void onPick(File f);
+    }
+
+    /** Простой выбор образа (.iso/.img) из памяти телефона. */
+    private static void pickImage(final Activity a, File dir, final PickCallback cb) {
+        try {
+            File[] kids = dir.listFiles();
+            final List<File> shown = new ArrayList<File>();
+            final List<String> labels = new ArrayList<String>();
+            File parent = dir.getParentFile();
+            if (parent != null && parent.canRead()) {
+                shown.add(parent);
+                labels.add("↑ Вверх");
+            }
+            if (kids != null) {
+                List<File> folders = new ArrayList<File>();
+                List<File> files = new ArrayList<File>();
+                for (File k : kids) {
+                    if (k.getName().startsWith(".")) continue;
+                    if (k.isDirectory()) folders.add(k);
+                    else if (isImage(k.getName())) files.add(k);
+                }
+                Comparator<File> byName = new Comparator<File>() {
+                    public int compare(File x, File y) {
+                        return x.getName().compareToIgnoreCase(y.getName());
+                    }
+                };
+                Collections.sort(folders, byName);
+                Collections.sort(files, byName);
+                for (File f : folders) {
+                    shown.add(f);
+                    labels.add("▸ " + f.getName());
+                }
+                for (File f : files) {
+                    shown.add(f);
+                    labels.add(f.getName() + "  (" + sizeText(f.length()) + ")");
+                }
+            }
+            if (labels.isEmpty()) labels.add("(пусто или нет доступа)");
+            String[] arr = labels.toArray(new String[0]);
+            new AlertDialog.Builder(a).setTitle(dir.getAbsolutePath()).setItems(arr,
+                    new DialogInterface.OnClickListener() {
+                        public void onClick(DialogInterface d, int which) {
+                            if (which >= shown.size()) return;
+                            File f = shown.get(which);
+                            if (f.isDirectory()) {
+                                a.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+                                        .putString("lastdir", f.getAbsolutePath()).apply();
+                                pickImage(a, f, cb);
+                            } else {
+                                cb.onPick(f);
+                            }
+                        }
+                    }).setNegativeButton("Отмена", null).show();
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static File startDir(Activity a) {
+        try {
+            String last = a.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString("lastdir", null);
+            if (last != null && new File(last).isDirectory()) return new File(last);
+        } catch (Throwable ignored) {
+        }
+        try {
+            File d = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
+            if (d != null && d.isDirectory()) return d;
+        } catch (Throwable ignored) {
+        }
+        return Environment.getExternalStorageDirectory();
+    }
+
+    static final String[] SITE_NAMES = {
+            "Ubuntu (Live)", "Debian Live", "Linux Mint", "Alpine Linux (очень лёгкий)", "Tiny Core Linux (~20 МБ)",
+            "Puppy Linux", "KolibriOS (~2 МБ)", "ReactOS (Windows-совместимая)", "FreeDOS", "Haiku", "Android-x86"};
+    static final String[] SITE_URLS = {
+            "https://ubuntu.com/download/desktop", "https://www.debian.org/CD/live/",
+            "https://linuxmint.com/download.php", "https://alpinelinux.org/downloads/",
+            "http://tinycorelinux.net/downloads.html", "https://puppylinux-woof-ce.github.io/",
+            "https://kolibrios.org/en/", "https://reactos.org/download/", "https://www.freedos.org/download/",
+            "https://www.haiku-os.org/get-haiku/", "https://www.android-x86.org/download"};
+
+    private static void showSites(final Activity a) {
+        try {
+            new AlertDialog.Builder(a).setTitle("Где взять образы (официальные сайты)")
+                    .setItems(SITE_NAMES, new DialogInterface.OnClickListener() {
+                        public void onClick(DialogInterface d, int which) {
+                            try {
+                                a.startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(SITE_URLS[which])));
+                            } catch (Throwable t) {
+                                Toast.makeText(a, "Не удалось открыть браузер", Toast.LENGTH_LONG).show();
+                            }
+                        }
+                    }).setNegativeButton("Назад", null).show();
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static void showLive(final Activity a, final EditText extra) {
+        try {
+            final File[] chosen = new File[1];
+            final LinearLayout root = new LinearLayout(a);
+            root.setOrientation(LinearLayout.VERTICAL);
+            root.setPadding(36, 12, 36, 12);
+
+            String curText = extra != null ? extra.getText().toString() : "";
+            TextView intro = new TextView(a);
+            intro.setText("Система загрузится прямо с образа, как с флешки. Ничего не устанавливается, жёсткий диск не нужен."
+                    + (hasLive(curText) ? "\n\nСейчас Live-образ уже подключён к этой машине." : ""));
+            intro.setTextSize(13f);
+            root.addView(intro);
+
+            final TextView pickedLabel = label(a, "Образ не выбран");
+            Button pick = new Button(a);
+            pick.setText("Выбрать образ ISO / IMG…");
+            pick.setOnClickListener(new View.OnClickListener() {
+                public void onClick(View v) {
+                    pickImage(a, startDir(a), new PickCallback() {
+                        public void onPick(File f) {
+                            chosen[0] = f;
+                            pickedLabel.setText("Выбран: " + f.getName() + "  (" + sizeText(f.length()) + ")");
+                        }
+                    });
+                }
+            });
+            root.addView(pick);
+            root.addView(pickedLabel);
+
+            root.addView(label(a, "Тип системы (подберёт параметры)"));
+            final Spinner st = choice(a, new String[] {"Linux (Live)", "Windows PE / Live", "DOS / старые системы", "Другое"});
+            root.addView(st);
+
+            final CheckBox cs = new CheckBox(a);
+            cs.setText("Не сохранять изменения на диск (режим «без следов»)");
+            cs.setChecked(hasSnapshot(curText) || !hasLive(curText));
+            root.addView(cs);
+
+            ScrollView sc = new ScrollView(a);
+            sc.addView(root);
+
+            new AlertDialog.Builder(a).setTitle("Запуск без установки").setView(sc)
+                    .setPositiveButton("Подготовить запуск", new DialogInterface.OnClickListener() {
+                        public void onClick(DialogInterface d, int w) {
+                            if (chosen[0] == null) {
+                                Toast.makeText(a, "Сначала выберите образ", Toast.LENGTH_LONG).show();
+                                showLive(a, extra);
+                                return;
+                            }
+                            int[] map = {5, 2, 4, 0};
+                            prepareLive(a, extra, chosen[0], map[st.getSelectedItemPosition()], cs.isChecked());
+                        }
+                    })
+                    .setNeutralButton("Убрать Live-образ", new DialogInterface.OnClickListener() {
+                        public void onClick(DialogInterface d, int w) {
+                            if (extra != null) extra.setText(withLive(extra.getText().toString(), "", false, false));
+                            Toast.makeText(a, "Live-образ убран из параметров", Toast.LENGTH_LONG).show();
+                        }
+                    })
+                    .setNegativeButton("Где взять образы", new DialogInterface.OnClickListener() {
+                        public void onClick(DialogInterface d, int w) {
+                            showSites(a);
+                        }
+                    }).show();
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static void prepareLive(Activity a, EditText extra, File image, int profile, boolean snapshot) {
+        try {
+            File dir = new File(a.getFilesDir(), "live");
+            dir.mkdirs();
+            File link = new File(dir, "live.iso");
+            String useLink = link.getAbsolutePath();
+            try {
+                link.delete();
+                Os.symlink(image.getAbsolutePath(), useLink);
+            } catch (Throwable t) {
+                // без символической ссылки годится только путь без пробелов и запятых
+                String p = image.getAbsolutePath();
+                if (p.indexOf(' ') >= 0 || p.indexOf(',') >= 0) {
+                    Toast.makeText(a, "Путь к образу содержит пробелы или запятые: переименуйте файл или папку",
+                            Toast.LENGTH_LONG).show();
+                    return;
+                }
+                useLink = p;
+            }
+            if (extra != null) {
+                extra.setText(withLive(extra.getText().toString(), useLink, true, snapshot));
+            }
+            String tune = profile > 0 ? tuneSettings(a, profile) : null;
+            String msg = "Образ «" + image.getName() + "» подключён и будет загружен первым.\n\n"
+                    + (tune != null ? tune + "\n" : "")
+                    + (snapshot ? "Режим «без следов»: всё, что система запишет, исчезнет после выключения.\n\n" : "")
+                    + "Нажмите «Запуск». Жёсткий диск не нужен. Если приложение всё же попросит диск, "
+                    + "выберите любой пустой.\n\nЧтобы вернуться к обычной работе, откройте это окно и нажмите «Убрать Live-образ».";
+            new AlertDialog.Builder(a).setTitle("Live-запуск подготовлен").setMessage(msg)
+                    .setPositiveButton("Понятно", null).show();
+        } catch (Throwable t) {
+            try {
+                Toast.makeText(a, "Не удалось подготовить запуск", Toast.LENGTH_LONG).show();
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
     private static void startWizard(final Activity a, EditText extra) {
         int pos = detectProfile(extra != null ? extra.getText().toString() : "");
         if (pos > 0) {
@@ -903,6 +1275,17 @@ public final class PerfBoost {
                 eb.setOnClickListener(new View.OnClickListener() {
                     public void onClick(View v) {
                         showEasyInstall(a, extra);
+                    }
+                });
+            }
+        }
+        int idLive = findId(a, "qe_live_btn");
+        if (idLive != 0) {
+            View lb = a.findViewById(idLive);
+            if (lb instanceof Button) {
+                lb.setOnClickListener(new View.OnClickListener() {
+                    public void onClick(View v) {
+                        showLive(a, extra);
                     }
                 });
             }
@@ -1289,6 +1672,9 @@ public final class PerfBoost {
                 bindProfile(a, (EditText) ev);
             }
             bindExtras(a, ev instanceof EditText ? (EditText) ev : null);
+            if (ev instanceof EditText) {
+                bindShare(a, (EditText) ev);
+            }
             if (fv instanceof CheckBox && ev instanceof EditText) {
                 final CheckBox fc = (CheckBox) fv;
                 final EditText et = (EditText) ev;
