@@ -6,14 +6,23 @@ import android.animation.LayoutTransition;
 import android.animation.ObjectAnimator;
 import android.animation.PropertyValuesHolder;
 import android.app.Activity;
+import android.app.ActivityManager;
+import android.app.AlertDialog;
 import android.content.Context;
+import android.content.DialogInterface;
+import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.SharedPreferences;
+import android.graphics.Color;
+import android.graphics.Typeface;
 import android.os.Build;
+import android.os.Debug;
 import android.os.PerformanceHintManager;
 import android.os.PowerManager;
 import android.os.Process;
 import android.text.Editable;
 import android.text.TextWatcher;
+import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowManager;
@@ -22,11 +31,15 @@ import android.view.animation.DecelerateInterpolator;
 import android.view.animation.OvershootInterpolator;
 import android.widget.AdapterView;
 import android.widget.ArrayAdapter;
+import android.widget.Button;
 import android.widget.CheckBox;
 import android.widget.CompoundButton;
 import android.widget.EditText;
+import android.widget.FrameLayout;
 import android.widget.Spinner;
 import android.widget.SpinnerAdapter;
+import android.widget.TextView;
+import android.widget.Toast;
 
 import java.io.BufferedReader;
 import java.io.File;
@@ -251,6 +264,267 @@ public final class PerfBoost {
         }
     }
 
+    // ------------------------------------------------------- авто-настройка под устройство
+
+    static int ramTargetMb(int pos, long totalMb, long availMb) {
+        int base;
+        switch (pos) {
+            case 1: base = 3072; break;
+            case 2: base = 2048; break;
+            case 3: base = 1024; break;
+            case 4: base = 256; break;
+            default: base = 2048; break;
+        }
+        long cap1 = totalMb / 3;
+        long cap2 = (long) (availMb * 0.7);
+        long t = Math.min((long) base, Math.min(cap1, cap2));
+        return (int) Math.max(t, 64L);
+    }
+
+    static int minRamMb(int pos) {
+        switch (pos) {
+            case 1: return 2048;
+            case 2: return 1536;
+            case 3: return 256;
+            case 4: return 64;
+            default: return 512;
+        }
+    }
+
+    static int coresTarget(int pos, int deviceCores) {
+        if (pos == 3 || pos == 4) return 1;
+        return deviceCores >= 4 ? 2 : 1;
+    }
+
+    /** Наибольший пункт списка, не превышающий n; -1, если такого нет. */
+    static int findNumberAtMost(SpinnerAdapter ad, int n) {
+        int best = -1;
+        int bestVal = -1;
+        for (int i = 0; i < ad.getCount(); i++) {
+            int v = leadingInt(String.valueOf(ad.getItem(i)));
+            if (v >= 0 && v <= n && v > bestVal) {
+                best = i;
+                bestVal = v;
+            }
+        }
+        return best;
+    }
+
+    private static void autoTune(Activity a, int pos) {
+        try {
+            ActivityManager am = (ActivityManager) a.getSystemService(Context.ACTIVITY_SERVICE);
+            ActivityManager.MemoryInfo mi = new ActivityManager.MemoryInfo();
+            am.getMemoryInfo(mi);
+            long totalMb = mi.totalMem / (1024L * 1024L);
+            long availMb = mi.availMem / (1024L * 1024L);
+            int devCores = Runtime.getRuntime().availableProcessors();
+            StringBuilder done = new StringBuilder();
+            StringBuilder warn = new StringBuilder();
+
+            // профиль (Extra params) и защита от BSOD
+            Spinner prof = spinnerById(a, "qe_profile_val");
+            if (prof != null && prof.getSelectedItemPosition() != pos) prof.setSelection(pos);
+
+            int idM = findId(a, "enablemttcgval");
+            View m = idM != 0 ? a.findViewById(idM) : null;
+            if (m instanceof CheckBox) {
+                if (((CheckBox) m).isChecked()) ((CheckBox) m).setChecked(false);
+                done.append("• MTTCG выключен (стабильность Windows)\n");
+            }
+
+            int cores = coresTarget(pos, devCores);
+            Spinner sc = spinnerById(a, "cpunumval");
+            if (sc != null && sc.getAdapter() != null) {
+                int idx = findNumberAtMost(sc.getAdapter(), cores);
+                if (idx >= 0) {
+                    sc.setSelection(idx);
+                    done.append("• Ядер: ").append(leadingInt(String.valueOf(sc.getAdapter().getItem(idx)))).append("\n");
+                }
+            }
+
+            int ram = ramTargetMb(pos, totalMb, availMb);
+            Spinner sr = spinnerById(a, "rammemval");
+            if (sr != null && sr.getAdapter() != null) {
+                int idx = findNumberAtMost(sr.getAdapter(), ram);
+                if (idx >= 0) {
+                    int chosen = leadingInt(String.valueOf(sr.getAdapter().getItem(idx)));
+                    sr.setSelection(idx);
+                    done.append("• Память: ").append(chosen).append(" МБ\n");
+                    if (chosen < minRamMb(pos)) {
+                        warn.append("\nВНИМАНИЕ: для этой системы нужно не меньше ")
+                                .append(minRamMb(pos)).append(" МБ, а устройству сейчас доступно ")
+                                .append(availMb).append(" МБ. Закройте фоновые приложения или возьмите облегчённую сборку системы.");
+                    }
+                }
+            }
+
+            String msg = "Устройство: ядер " + devCores + ", ОЗУ " + totalMb + " МБ (свободно " + availMb + " МБ)\n"
+                    + "Система: " + PROFILE_NAMES[pos] + "\n\n"
+                    + (done.length() > 0 ? done.toString() : "Подходящих настроек не найдено\n")
+                    + "• Параметры QEMU: профиль добавлен в Extra params\n" + warn;
+            new AlertDialog.Builder(a).setTitle("Настройки подобраны").setMessage(msg)
+                    .setPositiveButton("Готово", null).show();
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static void startWizard(final Activity a, EditText extra) {
+        int pos = detectProfile(extra != null ? extra.getText().toString() : "");
+        if (pos > 0) {
+            autoTune(a, pos);
+            return;
+        }
+        final String[] names = new String[PROFILE_NAMES.length - 1];
+        for (int i = 1; i < PROFILE_NAMES.length; i++) names[i - 1] = PROFILE_NAMES[i];
+        try {
+            new AlertDialog.Builder(a).setTitle("Какую систему запускаем?")
+                    .setItems(names, new DialogInterface.OnClickListener() {
+                        public void onClick(DialogInterface d, int which) {
+                            autoTune(a, which + 1);
+                        }
+                    }).show();
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static void bindExtras(final Activity a, final EditText extra) {
+        int idBtn = findId(a, "qe_auto_btn");
+        if (idBtn != 0) {
+            View b = a.findViewById(idBtn);
+            if (b instanceof Button) {
+                b.setOnClickListener(new View.OnClickListener() {
+                    public void onClick(View v) {
+                        startWizard(a, extra);
+                    }
+                });
+            }
+        }
+        int idMon = findId(a, "qe_mon_val");
+        if (idMon != 0) {
+            View c = a.findViewById(idMon);
+            if (c instanceof CheckBox) {
+                final Context ctx = a.getApplicationContext();
+                CheckBox cb = (CheckBox) c;
+                cb.setChecked(ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean("monitor", false));
+                cb.setOnCheckedChangeListener(new CompoundButton.OnCheckedChangeListener() {
+                    public void onCheckedChanged(CompoundButton b, boolean on) {
+                        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean("monitor", on).apply();
+                    }
+                });
+            }
+        }
+    }
+
+    // ------------------------------------------------------ монитор производительности
+
+    private static long[] readProc() {
+        // {суммарные тики процесса, максимальные тики одного потока}
+        long total = 0;
+        long maxThread = 0;
+        try {
+            File[] tasks = new File("/proc/self/task").listFiles();
+            if (tasks != null) {
+                for (File f : tasks) {
+                    int tid;
+                    try {
+                        tid = Integer.parseInt(f.getName());
+                    } catch (NumberFormatException e) {
+                        continue;
+                    }
+                    long c = readCpu(tid);
+                    total += c;
+                    if (c > maxThread) maxThread = c;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return new long[] {total, maxThread};
+    }
+
+    static String thermalName(int s) {
+        switch (s) {
+            case 0: return "норма";
+            case 1: return "тепло";
+            case 2: return "умеренный нагрев";
+            case 3: return "ПЕРЕГРЕВ";
+            case 4: return "КРИТИЧЕСКИЙ ПЕРЕГРЕВ";
+            default: return "аварийный нагрев";
+        }
+    }
+
+    private static void attachMonitor(final Activity a) {
+        try {
+            String cn = a.getClass().getName();
+            if (!(cn.contains("SDL") || cn.contains("VNC"))) return;
+            final Context ctx = a.getApplicationContext();
+            if (!ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean("monitor", false)) return;
+            View decor = a.getWindow().getDecorView();
+            if (!(decor instanceof FrameLayout)) return;
+            final TextView tv = new TextView(a);
+            tv.setTypeface(Typeface.MONOSPACE);
+            tv.setTextSize(11f);
+            tv.setTextColor(Color.WHITE);
+            tv.setBackgroundColor(0x99000000);
+            tv.setPadding(12, 6, 12, 6);
+            tv.setText("монитор…");
+            ((FrameLayout) decor).addView(tv, new FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT,
+                    Gravity.TOP | Gravity.START));
+            final long[] prev = readProc();
+            final long[] prevT = {System.nanoTime()};
+            final int[] tick = {0};
+            final String[] slow = {"", ""};
+            final boolean[] warned = {false};
+            tv.postDelayed(new Runnable() {
+                public void run() {
+                    try {
+                        long now = System.nanoTime();
+                        long[] cur = readProc();
+                        double dt = (now - prevT[0]) / 1e9;
+                        if (dt <= 0) dt = 1;
+                        double cpu = (cur[0] - prev[0]) / (dt * 100.0) * 100.0;
+                        double top = (cur[1] - prev[1]) / (dt * 100.0) * 100.0;
+                        prev[0] = cur[0];
+                        prev[1] = cur[1];
+                        prevT[0] = now;
+                        if (tick[0] % 3 == 0) {
+                            Debug.MemoryInfo mi = new Debug.MemoryInfo();
+                            Debug.getMemoryInfo(mi);
+                            long mb = mi.getTotalPss() / 1024L;
+                            String temp = "";
+                            Intent bat = ctx.registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+                            if (bat != null) {
+                                temp = (bat.getIntExtra("temperature", 0) / 10.0) + " °C, ак. "
+                                        + bat.getIntExtra("level", 0) + "%";
+                            }
+                            String th = "";
+                            if (Build.VERSION.SDK_INT >= 29) {
+                                PowerManager pm = (PowerManager) ctx.getSystemService(Context.POWER_SERVICE);
+                                int st = pm.getCurrentThermalStatus();
+                                th = thermalName(st);
+                                if (st >= 3 && !warned[0]) {
+                                    warned[0] = true;
+                                    Toast.makeText(a, "Устройство перегрето: снизьте ядра/профиль или дайте остыть",
+                                            Toast.LENGTH_LONG).show();
+                                }
+                                tv.setTextColor(st >= 3 ? Color.RED : Color.WHITE);
+                            }
+                            slow[0] = "RAM " + mb + " МБ";
+                            slow[1] = temp + (th.length() > 0 ? " · " + th : "");
+                        }
+                        tick[0]++;
+                        String hint = top > 85 ? "  ← упор в 1 ядро" : "";
+                        tv.setText("CPU " + (int) cpu + "%  поток " + (int) top + "%" + hint + "\n"
+                                + slow[0] + "\n" + slow[1]);
+                    } catch (Throwable ignored) {
+                    }
+                    if (tv.isAttachedToWindow()) tv.postDelayed(this, 1000);
+                }
+            }, 1000);
+        } catch (Throwable ignored) {
+        }
+    }
+
     // ---------------------------------------------------- переключатели в «Дополнительно»
 
     private static int findId(Activity a, String name) {
@@ -265,6 +539,103 @@ public final class PerfBoost {
 
     static String removeFast(String t) {
         return t.replace(FAST, " ").replaceAll("\\s+", " ").trim();
+    }
+
+    // ------------------------------------------------ защита Windows от синего экрана (BSOD)
+
+    static int leadingInt(String s) {
+        if (s == null) return -1;
+        int i = 0;
+        while (i < s.length() && !Character.isDigit(s.charAt(i))) i++;
+        int j = i;
+        while (j < s.length() && Character.isDigit(s.charAt(j))) j++;
+        if (j == i) return -1;
+        try {
+            return Integer.parseInt(s.substring(i, j));
+        } catch (NumberFormatException e) {
+            return -1;
+        }
+    }
+
+    /** Индекс пункта: ровно n (exact) либо наименьший пункт не меньше n. -1, если не найден. */
+    static int findNumberIndex(SpinnerAdapter ad, int n, boolean exact) {
+        int best = -1;
+        int bestVal = Integer.MAX_VALUE;
+        for (int i = 0; i < ad.getCount(); i++) {
+            int v = leadingInt(String.valueOf(ad.getItem(i)));
+            if (v < 0) continue;
+            if (exact) {
+                if (v == n) return i;
+            } else if (v >= n && v < bestVal) {
+                best = i;
+                bestVal = v;
+            }
+        }
+        return best;
+    }
+
+    private static Spinner spinnerById(Activity a, String name) {
+        int id = findId(a, name);
+        if (id == 0) return null;
+        View v = a.findViewById(id);
+        return v instanceof Spinner ? (Spinner) v : null;
+    }
+
+    /**
+     * Windows в QEMU без KVM падает в BSOD (ATTEMPTED_WRITE_TO_READONLY_MEMORY и т.п.) из-за MTTCG
+     * (x86-гость на ARM) и нехватки памяти. При выборе профиля Windows: MTTCG выкл., мало ядер, ОЗУ >= 2 ГБ.
+     */
+    private static void applySafety(Activity a, int pos) {
+        if (pos < 1 || pos > 4) return;
+        StringBuilder sb = new StringBuilder();
+        try {
+            int idM = findId(a, "enablemttcgval");
+            View m = idM != 0 ? a.findViewById(idM) : null;
+            if (m instanceof CheckBox && ((CheckBox) m).isChecked()) {
+                ((CheckBox) m).setChecked(false);
+                sb.append("MTTCG выключен");
+            }
+        } catch (Throwable ignored) {
+        }
+        try {
+            int maxCores = pos <= 2 ? 2 : 1;
+            Spinner sp = spinnerById(a, "cpunumval");
+            if (sp != null && sp.getAdapter() != null) {
+                int cur = leadingInt(String.valueOf(sp.getSelectedItem()));
+                if (cur > maxCores) {
+                    int idx = findNumberIndex(sp.getAdapter(), maxCores, true);
+                    if (idx >= 0) {
+                        sp.setSelection(idx);
+                        if (sb.length() > 0) sb.append(", ");
+                        sb.append("ядер: ").append(maxCores);
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        try {
+            if (pos <= 2) {
+                Spinner sp = spinnerById(a, "rammemval");
+                if (sp != null && sp.getAdapter() != null) {
+                    int cur = leadingInt(String.valueOf(sp.getSelectedItem()));
+                    if (cur >= 0 && cur < 2048) {
+                        int idx = findNumberIndex(sp.getAdapter(), 2048, false);
+                        if (idx >= 0) {
+                            sp.setSelection(idx);
+                            if (sb.length() > 0) sb.append(", ");
+                            sb.append("память: ").append(leadingInt(String.valueOf(sp.getAdapter().getItem(idx)))).append(" МБ");
+                        }
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        if (sb.length() > 0) {
+            try {
+                Toast.makeText(a, "Для Windows: " + sb, Toast.LENGTH_LONG).show();
+            } catch (Throwable ignored) {
+            }
+        }
     }
 
     static int detectProfile(String t) {
@@ -306,6 +677,7 @@ public final class PerfBoost {
                 if (detectProfile(cur) == pos) return;
                 String next = withProfile(cur, pos);
                 if (!next.equals(cur)) et.setText(next);
+                applySafety(a, pos);
             }
 
             public void onNothingSelected(AdapterView<?> parent) {
@@ -408,6 +780,7 @@ public final class PerfBoost {
             if (ev instanceof EditText) {
                 bindProfile(a, (EditText) ev);
             }
+            bindExtras(a, ev instanceof EditText ? (EditText) ev : null);
             if (fv instanceof CheckBox && ev instanceof EditText) {
                 final CheckBox fc = (CheckBox) fv;
                 final EditText et = (EditText) ev;
@@ -459,6 +832,7 @@ public final class PerfBoost {
                         bindControls(a);
                     } catch (Throwable ignored) {
                     }
+                    attachMonitor(a);
                 }
             });
         } catch (Throwable ignored) {

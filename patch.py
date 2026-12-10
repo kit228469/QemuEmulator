@@ -769,12 +769,24 @@ for _lf in glob.glob(f"{W}/res/layout*/limbo_main.xml"):
             'android:layout_width="match_parent" android:layout_height="wrap_content" '
             'android:text="Подставляет параметры QEMU под систему в Extra params этой машины (процессор, таймеры, кэш TCG)"/>\n'
             '</LinearLayout>\n')
+    def _auto_row():
+        return (
+            '<LinearLayout android:orientation="vertical" android:padding="10dp" '
+            'android:layout_width="match_parent" android:layout_height="wrap_content">\n'
+            '    <Button android:id="@+id/qe_auto_btn" android:layout_width="match_parent" '
+            'android:layout_height="wrap_content" android:text="Подобрать настройки под это устройство"/>\n'
+            '    <TextView android:textSize="12sp" android:textColor="@color/qe_text2" '
+            'android:layout_width="match_parent" android:layout_height="wrap_content" '
+            'android:text="Считает ядра и память под ваше устройство и выбранную систему, выключает MTTCG, добавляет параметры QEMU"/>\n'
+            '</LinearLayout>\n')
     if _m and "qe_boost_val" not in _t:
-        _ins = (_profile_row() + _row("qe_boost_val", "Максимальный приоритет (ускорение)",
+        _ins = (_auto_row() + _profile_row() + _row("qe_boost_val", "Максимальный приоритет (ускорение)",
                      "Высокий приоритет потоков эмулятора, экран не гаснет, процессор не засыпает")
                 + _row("qe_fast_val", "Быстрая загрузка систем",
                        "Для выбранной машины: без меню загрузки BIOS и без таймера HPET. "
-                       "Добавляет параметры в Extra params"))
+                       "Добавляет параметры в Extra params")
+                + _row("qe_mon_val", "Монитор производительности",
+                       "В окне машины: загрузка процессора, главный поток, память, температура и перегрев"))
         _t = _t[:_m.start()] + _ins + _t[_m.start():]
         open(_lf, "w", encoding="utf-8").write(_t)
         log(f"advanced switches added: {os.path.relpath(_lf, W)}")
