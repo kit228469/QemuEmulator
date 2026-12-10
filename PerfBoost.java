@@ -36,6 +36,8 @@ import android.widget.CheckBox;
 import android.widget.CompoundButton;
 import android.widget.EditText;
 import android.widget.FrameLayout;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
 import android.widget.Spinner;
 import android.widget.SpinnerAdapter;
 import android.widget.TextView;
@@ -43,6 +45,7 @@ import android.widget.Toast;
 
 import java.io.BufferedReader;
 import java.io.File;
+import java.io.FileOutputStream;
 import java.io.FileReader;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -310,7 +313,7 @@ public final class PerfBoost {
         return best;
     }
 
-    private static void autoTune(Activity a, int pos) {
+    private static String tuneSettings(Activity a, int pos) {
         try {
             ActivityManager am = (ActivityManager) a.getSystemService(Context.ACTIVITY_SERVICE);
             ActivityManager.MemoryInfo mi = new ActivityManager.MemoryInfo();
@@ -362,9 +365,503 @@ public final class PerfBoost {
                     + "Система: " + PROFILE_NAMES[pos] + "\n\n"
                     + (done.length() > 0 ? done.toString() : "Подходящих настроек не найдено\n")
                     + "• Параметры QEMU: профиль добавлен в Extra params\n" + warn;
+            return msg;
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static void autoTune(Activity a, int pos) {
+        String msg = tuneSettings(a, pos);
+        if (msg == null) return;
+        try {
             new AlertDialog.Builder(a).setTitle("Настройки подобраны").setMessage(msg)
                     .setPositiveButton("Готово", null).show();
         } catch (Throwable ignored) {
+        }
+    }
+
+    // ------------------------------------------- автоустановка Windows (аналог Easy Install)
+
+    static final class EasyParams {
+        int version;          // 0 = Windows 10, 1 = Windows 11, 2 = Windows 7/8
+        boolean x64 = true;
+        boolean ru = true;
+        int edition;          // 0 = Pro, 1 = Home, 2 = свой ключ / номер образа
+        String custom = "";
+        String user = "user";
+        String pass = "";
+        String pc = "QEMU-PC";
+        boolean optimize = true;
+    }
+
+    static final String KEY_PRO = "VK7JG-NPHTM-C97JM-9MPGT-3V66T";   // общедоступный ключ установки Pro (не активирует)
+    static final String KEY_HOME = "YTMG3-N6DKC-DKB77-7M9GH-8HVX7";  // общедоступный ключ установки Home (не активирует)
+
+    static String xmlEscape(String s) {
+        StringBuilder b = new StringBuilder();
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            switch (c) {
+                case '&': b.append("&amp;"); break;
+                case '<': b.append("&lt;"); break;
+                case '>': b.append("&gt;"); break;
+                case '"': b.append("&quot;"); break;
+                case '\'': b.append("&apos;"); break;
+                default: b.append(c);
+            }
+        }
+        return b.toString();
+    }
+
+    static String cleanName(String s, String def, int max) {
+        if (s == null) return def;
+        String t = s.trim().replaceAll("[\\\\/:*?\"<>|,;=\\[\\]+ ]", "");
+        if (t.length() > max) t = t.substring(0, max);
+        return t.length() == 0 ? def : t;
+    }
+
+    static String buildUnattend(EasyParams p) {
+        String arch = p.x64 ? "amd64" : "x86";
+        String lang = p.ru ? "ru-RU" : "en-US";
+        String tz = p.ru ? "Russian Standard Time" : "UTC";
+        boolean modern = p.version != 2;
+        String attrs = " processorArchitecture=\"" + arch + "\" publicKeyToken=\"31bf3856ad364e35\""
+                + " language=\"neutral\" versionScope=\"nonSxS\""
+                + " xmlns:wcm=\"http://schemas.microsoft.com/WMIConfig/2002/State\""
+                + " xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\"";
+
+        String key = null;
+        String index = null;
+        String c = p.custom == null ? "" : p.custom.trim();
+        if (c.indexOf('-') >= 0) {
+            key = c;
+        } else if (c.matches("\\d{1,2}")) {
+            index = c;
+        } else if (modern) {
+            key = p.edition == 1 ? KEY_HOME : KEY_PRO;
+        } else {
+            index = "1";
+        }
+        String user = xmlEscape(cleanName(p.user, "user", 20));
+        String pass = xmlEscape(p.pass == null ? "" : p.pass);
+        String pc = xmlEscape(cleanName(p.pc, "QEMU-PC", 15));
+
+        StringBuilder x = new StringBuilder();
+        x.append("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n");
+        x.append("<unattend xmlns=\"urn:schemas-microsoft-com:unattend\">\n");
+
+        // ---- windowsPE
+        x.append("  <settings pass=\"windowsPE\">\n");
+        x.append("    <component name=\"Microsoft-Windows-International-Core-WinPE\"").append(attrs).append(">\n");
+        x.append("      <SetupUILanguage><UILanguage>").append(lang).append("</UILanguage></SetupUILanguage>\n");
+        x.append("      <InputLocale>").append(lang).append("</InputLocale>\n");
+        x.append("      <SystemLocale>").append(lang).append("</SystemLocale>\n");
+        x.append("      <UILanguage>").append(lang).append("</UILanguage>\n");
+        x.append("      <UserLocale>").append(lang).append("</UserLocale>\n");
+        x.append("    </component>\n");
+        x.append("    <component name=\"Microsoft-Windows-Setup\"").append(attrs).append(">\n");
+        if (p.version == 1) {
+            String[] bypass = {"BypassTPMCheck", "BypassSecureBootCheck", "BypassRAMCheck", "BypassCPUCheck", "BypassStorageCheck"};
+            x.append("      <RunSynchronous>\n");
+            for (int i = 0; i < bypass.length; i++) {
+                x.append("        <RunSynchronousCommand wcm:action=\"add\"><Order>").append(i + 1)
+                        .append("</Order><Path>reg add HKLM\\SYSTEM\\Setup\\LabConfig /v ").append(bypass[i])
+                        .append(" /t REG_DWORD /d 1 /f</Path></RunSynchronousCommand>\n");
+            }
+            x.append("      </RunSynchronous>\n");
+        }
+        x.append("      <DiskConfiguration>\n");
+        x.append("        <WillShowUI>OnError</WillShowUI>\n");
+        x.append("        <Disk wcm:action=\"add\">\n");
+        x.append("          <DiskID>0</DiskID>\n");
+        x.append("          <WillWipeDisk>true</WillWipeDisk>\n");
+        x.append("          <CreatePartitions>\n");
+        x.append("            <CreatePartition wcm:action=\"add\"><Order>1</Order><Type>Primary</Type><Extend>true</Extend></CreatePartition>\n");
+        x.append("          </CreatePartitions>\n");
+        x.append("          <ModifyPartitions>\n");
+        x.append("            <ModifyPartition wcm:action=\"add\"><Order>1</Order><PartitionID>1</PartitionID><Active>true</Active><Format>NTFS</Format><Label>Windows</Label><Letter>C</Letter></ModifyPartition>\n");
+        x.append("          </ModifyPartitions>\n");
+        x.append("        </Disk>\n");
+        x.append("      </DiskConfiguration>\n");
+        x.append("      <ImageInstall>\n");
+        x.append("        <OSImage>\n");
+        if (index != null) {
+            x.append("          <InstallFrom><MetaData wcm:action=\"add\"><Key>/IMAGE/INDEX</Key><Value>").append(index)
+                    .append("</Value></MetaData></InstallFrom>\n");
+        }
+        x.append("          <InstallTo><DiskID>0</DiskID><PartitionID>1</PartitionID></InstallTo>\n");
+        x.append("          <WillShowUI>OnError</WillShowUI>\n");
+        x.append("        </OSImage>\n");
+        x.append("      </ImageInstall>\n");
+        x.append("      <UserData>\n");
+        x.append("        <AcceptEula>true</AcceptEula>\n");
+        if (key != null) {
+            x.append("        <ProductKey><Key>").append(xmlEscape(key)).append("</Key><WillShowUI>OnError</WillShowUI></ProductKey>\n");
+        }
+        x.append("      </UserData>\n");
+        x.append("    </component>\n");
+        x.append("  </settings>\n");
+
+        // ---- specialize
+        x.append("  <settings pass=\"specialize\">\n");
+        x.append("    <component name=\"Microsoft-Windows-Shell-Setup\"").append(attrs).append(">\n");
+        x.append("      <ComputerName>").append(pc).append("</ComputerName>\n");
+        x.append("      <TimeZone>").append(tz).append("</TimeZone>\n");
+        x.append("    </component>\n");
+        x.append("  </settings>\n");
+
+        // ---- oobeSystem
+        x.append("  <settings pass=\"oobeSystem\">\n");
+        x.append("    <component name=\"Microsoft-Windows-International-Core\"").append(attrs).append(">\n");
+        x.append("      <InputLocale>").append(lang).append("</InputLocale>\n");
+        x.append("      <SystemLocale>").append(lang).append("</SystemLocale>\n");
+        x.append("      <UILanguage>").append(lang).append("</UILanguage>\n");
+        x.append("      <UserLocale>").append(lang).append("</UserLocale>\n");
+        x.append("    </component>\n");
+        x.append("    <component name=\"Microsoft-Windows-Shell-Setup\"").append(attrs).append(">\n");
+        x.append("      <OOBE>\n");
+        x.append("        <HideEULAPage>true</HideEULAPage>\n");
+        if (modern) {
+            x.append("        <HideOEMRegistrationScreen>true</HideOEMRegistrationScreen>\n");
+            x.append("        <HideOnlineAccountScreens>true</HideOnlineAccountScreens>\n");
+            x.append("        <HideWirelessSetupInOOBE>true</HideWirelessSetupInOOBE>\n");
+        }
+        x.append("        <NetworkLocation>Home</NetworkLocation>\n");
+        x.append("        <ProtectYourPC>3</ProtectYourPC>\n");
+        x.append("        <SkipMachineOOBE>true</SkipMachineOOBE>\n");
+        x.append("        <SkipUserOOBE>true</SkipUserOOBE>\n");
+        x.append("      </OOBE>\n");
+        x.append("      <UserAccounts>\n");
+        x.append("        <LocalAccounts>\n");
+        x.append("          <LocalAccount wcm:action=\"add\">\n");
+        x.append("            <Name>").append(user).append("</Name>\n");
+        x.append("            <Group>Administrators</Group>\n");
+        x.append("            <Password><Value>").append(pass).append("</Value><PlainText>true</PlainText></Password>\n");
+        x.append("          </LocalAccount>\n");
+        x.append("        </LocalAccounts>\n");
+        x.append("      </UserAccounts>\n");
+        x.append("      <AutoLogon>\n");
+        x.append("        <Enabled>true</Enabled>\n");
+        x.append("        <LogonCount>1</LogonCount>\n");
+        x.append("        <Username>").append(user).append("</Username>\n");
+        x.append("        <Password><Value>").append(pass).append("</Value><PlainText>true</PlainText></Password>\n");
+        x.append("      </AutoLogon>\n");
+        x.append("      <TimeZone>").append(tz).append("</TimeZone>\n");
+        if (p.optimize) {
+            String[] cmds = {
+                "powercfg /h off",
+                "powercfg /change monitor-timeout-ac 0",
+                "powercfg /change standby-timeout-ac 0",
+                "sc config SysMain start= disabled",
+                "sc config WSearch start= disabled",
+                "reg add \"HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\VisualEffects\" /v VisualFXSetting /t REG_DWORD /d 2 /f"};
+            x.append("      <FirstLogonCommands>\n");
+            for (int i = 0; i < cmds.length; i++) {
+                x.append("        <SynchronousCommand wcm:action=\"add\"><Order>").append(i + 1)
+                        .append("</Order><CommandLine>").append(xmlEscape(cmds[i]))
+                        .append("</CommandLine></SynchronousCommand>\n");
+            }
+            x.append("      </FirstLogonCommands>\n");
+        }
+        x.append("    </component>\n");
+        x.append("  </settings>\n");
+        x.append("</unattend>\n");
+        return x.toString();
+    }
+
+    // ----- минимальный ISO9660 + Joliet с одним файлом в корне
+
+    private static void le32(byte[] b, int o, int v) {
+        b[o] = (byte) v; b[o + 1] = (byte) (v >> 8); b[o + 2] = (byte) (v >> 16); b[o + 3] = (byte) (v >> 24);
+    }
+
+    private static void be32(byte[] b, int o, int v) {
+        b[o] = (byte) (v >> 24); b[o + 1] = (byte) (v >> 16); b[o + 2] = (byte) (v >> 8); b[o + 3] = (byte) v;
+    }
+
+    private static void both32(byte[] b, int o, int v) {
+        le32(b, o, v);
+        be32(b, o + 4, v);
+    }
+
+    private static void both16(byte[] b, int o, int v) {
+        b[o] = (byte) v; b[o + 1] = (byte) (v >> 8); b[o + 2] = (byte) (v >> 8); b[o + 3] = (byte) v;
+    }
+
+    private static void fill(byte[] b, int from, int to, int v) {
+        for (int i = from; i < to; i++) b[i] = (byte) v;
+    }
+
+    private static void fillUcs(byte[] b, int from, int to) {
+        for (int i = from; i < to; i++) b[i] = (byte) (((i - from) & 1) == 0 ? 0 : 0x20);
+    }
+
+    private static byte[] ucs2(String s) {
+        byte[] o = new byte[s.length() * 2];
+        for (int i = 0; i < s.length(); i++) {
+            o[2 * i] = (byte) (s.charAt(i) >> 8);
+            o[2 * i + 1] = (byte) s.charAt(i);
+        }
+        return o;
+    }
+
+    private static int dirRecord(byte[] b, int off, int extent, int size, int flags, byte[] name) {
+        int len = 33 + name.length;
+        if ((len & 1) == 1) len++;
+        b[off] = (byte) len;
+        b[off + 1] = 0;
+        both32(b, off + 2, extent);
+        both32(b, off + 10, size);
+        b[off + 18] = 124; b[off + 19] = 1; b[off + 20] = 1; b[off + 21] = 0; b[off + 22] = 0; b[off + 23] = 0; b[off + 24] = 0;
+        b[off + 25] = (byte) flags;
+        b[off + 26] = 0;
+        b[off + 27] = 0;
+        both16(b, off + 28, 1);
+        b[off + 32] = (byte) name.length;
+        System.arraycopy(name, 0, b, off + 33, name.length);
+        return len;
+    }
+
+    private static void volDescriptor(byte[] img, int sector, boolean joliet, int volSectors,
+                                      int ptL, int ptM, int root) {
+        int o = sector * 2048;
+        byte[] sp = new byte[2048];
+        sp[0] = (byte) (joliet ? 2 : 1);
+        sp[1] = 'C'; sp[2] = 'D'; sp[3] = '0'; sp[4] = '0'; sp[5] = '1';
+        sp[6] = 1;
+        if (joliet) {
+            fillUcs(sp, 8, 40);
+            fillUcs(sp, 40, 72);
+            byte[] vid = ucs2("QEMUUNATTEND");
+            System.arraycopy(vid, 0, sp, 40, vid.length);
+            sp[88] = 0x25; sp[89] = 0x2F; sp[90] = 0x45;
+            fillUcs(sp, 190, 702);
+            fillUcs(sp, 702, 813);
+        } else {
+            fill(sp, 8, 40, 0x20);
+            fill(sp, 40, 72, 0x20);
+            byte[] vid = "QEMUUNATTEND".getBytes();
+            System.arraycopy(vid, 0, sp, 40, vid.length);
+            fill(sp, 190, 813, 0x20);
+        }
+        both32(sp, 80, volSectors);
+        both16(sp, 120, 1);
+        both16(sp, 124, 1);
+        both16(sp, 128, 2048);
+        both32(sp, 132, 10);
+        le32(sp, 140, ptL);
+        be32(sp, 148, ptM);
+        dirRecord(sp, 156, root, 2048, 2, new byte[] {0});
+        String d0 = "2024010100000000";
+        String dz = "0000000000000000";
+        String[] dates = {d0, d0, dz, dz};
+        for (int i = 0; i < 4; i++) {
+            byte[] d = dates[i].getBytes();
+            System.arraycopy(d, 0, sp, 813 + i * 17, 16);
+            sp[813 + i * 17 + 16] = 0;
+        }
+        sp[881] = 1;
+        System.arraycopy(sp, 0, img, o, 2048);
+    }
+
+    static byte[] buildIso(String isoName, String jolietName, byte[] data) {
+        final int PVD = 16, SVD = 17, END = 18, PTL = 19, PTM = 20, JPTL = 21, JPTM = 22, ROOT = 23, JROOT = 24, FILE = 25;
+        int fileSectors = Math.max(1, (data.length + 2047) / 2048);
+        int total = FILE + fileSectors;
+        byte[] img = new byte[total * 2048];
+
+        volDescriptor(img, PVD, false, total, PTL, PTM, ROOT);
+        volDescriptor(img, SVD, true, total, JPTL, JPTM, JROOT);
+        int e = END * 2048;
+        img[e] = (byte) 255; img[e + 1] = 'C'; img[e + 2] = 'D'; img[e + 3] = '0'; img[e + 4] = '0'; img[e + 5] = '1'; img[e + 6] = 1;
+
+        // таблицы путей: единственная запись — корень
+        int[] ptSectors = {PTL, JPTL};
+        for (int i = 0; i < 2; i++) {
+            int o = ptSectors[i] * 2048;
+            img[o] = 1; img[o + 1] = 0;
+            le32(img, o + 2, i == 0 ? ROOT : JROOT);
+            img[o + 6] = 1; img[o + 7] = 0;
+            img[o + 8] = 0; img[o + 9] = 0;
+        }
+        int[] ptmSectors = {PTM, JPTM};
+        for (int i = 0; i < 2; i++) {
+            int o = ptmSectors[i] * 2048;
+            img[o] = 1; img[o + 1] = 0;
+            be32(img, o + 2, i == 0 ? ROOT : JROOT);
+            img[o + 6] = 0; img[o + 7] = 1;
+            img[o + 8] = 0; img[o + 9] = 0;
+        }
+
+        // корневые каталоги
+        for (int k = 0; k < 2; k++) {
+            int rootSector = k == 0 ? ROOT : JROOT;
+            int o = rootSector * 2048;
+            int off = 0;
+            off += dirRecord(img, o + off, rootSector, 2048, 2, new byte[] {0});
+            off += dirRecord(img, o + off, rootSector, 2048, 2, new byte[] {1});
+            byte[] nm = k == 0 ? isoName.getBytes() : ucs2(jolietName);
+            dirRecord(img, o + off, FILE, data.length, 0, nm);
+        }
+        System.arraycopy(data, 0, img, FILE * 2048, data.length);
+        return img;
+    }
+
+    static byte[] unattendIso(EasyParams p) {
+        byte[] xml;
+        try {
+            xml = buildUnattend(p).getBytes("UTF-8");
+        } catch (java.io.UnsupportedEncodingException e) {
+            xml = buildUnattend(p).getBytes();
+        }
+        return buildIso("AUTOUNATTEND.XML;1", "autounattend.xml", xml);
+    }
+
+    static String easyArgs(String isoPath) {
+        return "-device ahci,id=qeahci -drive if=none,id=qeunat,media=cdrom,readonly=on,file=" + isoPath
+                + " -device ide-cd,drive=qeunat,bus=qeahci.0";
+    }
+
+    static String withEasy(String cur, String isoPath, boolean on) {
+        String t = cur;
+        int i = t.indexOf("-device ahci,id=qeahci");
+        while (i >= 0) {
+            int endMark = t.indexOf("bus=qeahci.0", i);
+            if (endMark < 0) break;
+            t = (t.substring(0, i) + " " + t.substring(endMark + "bus=qeahci.0".length())).trim();
+            i = t.indexOf("-device ahci,id=qeahci");
+        }
+        t = t.replaceAll("\\s+", " ").trim();
+        if (on) t = t.length() == 0 ? easyArgs(isoPath) : t + " " + easyArgs(isoPath);
+        return t;
+    }
+
+    private static TextView label(Activity a, String text) {
+        TextView t = new TextView(a);
+        t.setText(text);
+        t.setTextSize(13f);
+        t.setPadding(0, 14, 0, 2);
+        return t;
+    }
+
+    private static Spinner choice(Activity a, String[] items) {
+        Spinner s = new Spinner(a);
+        ArrayAdapter<String> ad = new ArrayAdapter<String>(a, android.R.layout.simple_spinner_item, items);
+        ad.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+        s.setAdapter(ad);
+        return s;
+    }
+
+    private static EditText field(Activity a, String def, String hint) {
+        EditText e = new EditText(a);
+        e.setSingleLine(true);
+        e.setText(def);
+        e.setHint(hint);
+        return e;
+    }
+
+    private static void showEasyInstall(final Activity a, final EditText extra) {
+        try {
+            final LinearLayout root = new LinearLayout(a);
+            root.setOrientation(LinearLayout.VERTICAL);
+            root.setPadding(36, 12, 36, 12);
+
+            TextView intro = new TextView(a);
+            intro.setText("Windows поставится сама, без вопросов. Нужен ISO-образ Windows (его вы подключаете сами) и пустой диск.");
+            intro.setTextSize(13f);
+            root.addView(intro);
+
+            root.addView(label(a, "Версия Windows"));
+            final Spinner sv = choice(a, new String[] {"Windows 10", "Windows 11", "Windows 7 / 8"});
+            root.addView(sv);
+            root.addView(label(a, "Разрядность образа"));
+            final Spinner sa = choice(a, new String[] {"64 бит", "32 бита"});
+            root.addView(sa);
+            root.addView(label(a, "Язык"));
+            final Spinner sl = choice(a, new String[] {"Русский", "English"});
+            root.addView(sl);
+            root.addView(label(a, "Редакция"));
+            final Spinner se = choice(a, new String[] {"Pro", "Home", "Свой ключ или номер образа (поле ниже)"});
+            root.addView(se);
+            root.addView(label(a, "Свой ключ (XXXXX-XXXXX-…) или номер образа в ISO (1, 2, …) — необязательно"));
+            final EditText ek = field(a, "", "пусто = общий ключ установки");
+            root.addView(ek);
+            root.addView(label(a, "Имя пользователя"));
+            final EditText eu = field(a, "user", "user");
+            root.addView(eu);
+            root.addView(label(a, "Пароль (можно пустой)"));
+            final EditText ep = field(a, "", "пусто = без пароля");
+            root.addView(ep);
+            root.addView(label(a, "Имя компьютера"));
+            final EditText ec = field(a, "QEMU-PC", "QEMU-PC");
+            root.addView(ec);
+            final CheckBox co = new CheckBox(a);
+            co.setText("Оптимизировать Windows для эмулятора (без гибернации, индексации и эффектов)");
+            co.setChecked(true);
+            root.addView(co);
+
+            ScrollView sc = new ScrollView(a);
+            sc.addView(root);
+
+            new AlertDialog.Builder(a).setTitle("Автоустановка Windows").setView(sc)
+                    .setPositiveButton("Подготовить", new DialogInterface.OnClickListener() {
+                        public void onClick(DialogInterface d, int w) {
+                            EasyParams p = new EasyParams();
+                            p.version = sv.getSelectedItemPosition();
+                            p.x64 = sa.getSelectedItemPosition() == 0;
+                            p.ru = sl.getSelectedItemPosition() == 0;
+                            p.edition = se.getSelectedItemPosition();
+                            p.custom = ek.getText().toString();
+                            p.user = eu.getText().toString();
+                            p.pass = ep.getText().toString();
+                            p.pc = ec.getText().toString();
+                            p.optimize = co.isChecked();
+                            prepareEasyInstall(a, extra, p);
+                        }
+                    })
+                    .setNeutralButton("Убрать автоустановку", new DialogInterface.OnClickListener() {
+                        public void onClick(DialogInterface d, int w) {
+                            if (extra != null) extra.setText(withEasy(extra.getText().toString(), "", false));
+                            Toast.makeText(a, "Автоустановка убрана из параметров", Toast.LENGTH_LONG).show();
+                        }
+                    })
+                    .setNegativeButton("Отмена", null).show();
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static void prepareEasyInstall(Activity a, EditText extra, EasyParams p) {
+        try {
+            File dir = new File(a.getFilesDir(), "easyinstall");
+            dir.mkdirs();
+            File iso = new File(dir, "unattend.iso");
+            FileOutputStream fo = new FileOutputStream(iso);
+            try {
+                fo.write(unattendIso(p));
+            } finally {
+                fo.close();
+            }
+            if (extra != null) {
+                extra.setText(withEasy(extra.getText().toString(), iso.getAbsolutePath(), true));
+            }
+            int pos = p.version == 2 ? 2 : 1;
+            String tune = tuneSettings(a, pos);
+            String msg = "Файл ответов записан и подключён к машине как второй CD-диск.\n\n"
+                    + (tune != null ? tune + "\n" : "")
+                    + "Осталось 4 шага:\n"
+                    + "1. «Сменные диски» → CDROM: выберите ISO Windows.\n"
+                    + "2. «Диски» → создайте пустой диск (qcow2, от 40 ГБ) и назначьте его как HDA.\n"
+                    + "3. «Загрузка» → Загружаться с: CD-ROM.\n"
+                    + "4. Нажмите «Запуск» и ждите: установка пройдёт сама (30–90 минут). "
+                    + "После установки нажмите «Автоустановка → Убрать», а загрузку верните на жёсткий диск.";
+            new AlertDialog.Builder(a).setTitle("Автоустановка подготовлена").setMessage(msg)
+                    .setPositiveButton("Понятно", null).show();
+        } catch (Throwable t) {
+            try {
+                Toast.makeText(a, "Не удалось подготовить автоустановку", Toast.LENGTH_LONG).show();
+            } catch (Throwable ignored) {
+            }
         }
     }
 
@@ -395,6 +892,17 @@ public final class PerfBoost {
                 b.setOnClickListener(new View.OnClickListener() {
                     public void onClick(View v) {
                         startWizard(a, extra);
+                    }
+                });
+            }
+        }
+        int idEasy = findId(a, "qe_easy_btn");
+        if (idEasy != 0) {
+            View eb = a.findViewById(idEasy);
+            if (eb instanceof Button) {
+                eb.setOnClickListener(new View.OnClickListener() {
+                    public void onClick(View v) {
+                        showEasyInstall(a, extra);
                     }
                 });
             }

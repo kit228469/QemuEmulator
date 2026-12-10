@@ -797,8 +797,18 @@ for _lf in glob.glob(f"{W}/res/layout*/limbo_main.xml"):
             'android:layout_width="match_parent" android:layout_height="wrap_content" '
             'android:text="Считает ядра и память под ваше устройство и выбранную систему, выключает MTTCG, добавляет параметры QEMU"/>\n'
             '</LinearLayout>\n')
+    def _easy_row():
+        return (
+            '<LinearLayout android:orientation="vertical" android:padding="10dp" '
+            'android:layout_width="match_parent" android:layout_height="wrap_content">\n'
+            '    <Button android:id="@+id/qe_easy_btn" android:layout_width="match_parent" '
+            'android:layout_height="wrap_content" android:text="Установить Windows автоматически"/>\n'
+            '    <TextView android:textSize="12sp" android:textColor="@color/qe_text2" '
+            'android:layout_width="match_parent" android:layout_height="wrap_content" '
+            'android:text="Как Easy Install в VMware: имя, пароль, язык, редакция — и Windows ставится сама. Нужен ISO Windows и пустой диск. Linux ставится вручную"/>\n'
+            '</LinearLayout>\n')
     if _m and "qe_boost_val" not in _t:
-        _ins = (_auto_row() + _profile_row() + _row("qe_boost_val", "Максимальный приоритет (ускорение)",
+        _ins = (_easy_row() + _auto_row() + _profile_row() + _row("qe_boost_val", "Максимальный приоритет (ускорение)",
                      "Высокий приоритет потоков эмулятора, экран не гаснет, процессор не засыпает")
                 + _row("qe_fast_val", "Быстрая загрузка систем",
                        "Для выбранной машины: без меню загрузки BIOS и без таймера HPET. "
