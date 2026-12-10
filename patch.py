@@ -612,6 +612,12 @@ if os.path.exists(_y):
         _t = _t[:_m.start()] + f"versionCode: '{int(_m.group(1)) + 1}'" + _t[_m.end():]
         open(_y, "w", encoding="utf-8").write(_t)
         log(f"versionCode -> {int(_m.group(1)) + 1}")
+    _t = open(_y, encoding="utf-8").read()
+    _vn = re.search(r"versionName:[^\n]*", _t)
+    if _vn:
+        _t = _t[:_vn.start()] + "versionName: '1.0 (QEMU 5.1.0)'" + _t[_vn.end():]
+        open(_y, "w", encoding="utf-8").write(_t)
+        log("versionName -> 1.0 (QEMU 5.1.0)")
 
 # ---------- 6. Boost: манифест + хуки в активности ----------
 mf = f"{W}/AndroidManifest.xml"
@@ -620,6 +626,18 @@ if os.path.exists(mf):
     man2 = re.sub(r"<application\b[^>]*>",
                   lambda m: set_attr(set_attr(m.group(0), "android:appCategory", "game"), "android:largeHeap", "true"),
                   man, count=1)
+    # названия в манифесте записаны текстом (не через @string): Limbo -> QemuEmulator
+    def _lbl(m):
+        v = m.group(2)
+        if v.startswith("@"):
+            return m.group(0)
+        if "Service" in v and ("Limbo" in v or "Qemu" in v):
+            return m.group(1) + "QemuEmulator Service" + m.group(3)
+        if "Limbo" in v or "QEMU" in v:
+            return m.group(1) + NAME + m.group(3)
+        return m.group(0)
+    man2 = re.sub(r'(android:label=")([^"]*)(")', _lbl, man2)
+    log("manifest labels: " + ", ".join(re.findall(r'android:label="([^"@][^"]*)"', man2)))
     if "android.permission.WAKE_LOCK" not in man2:
         man2 = man2.replace("<application", '<uses-permission android:name="android.permission.WAKE_LOCK"/>\n    <application', 1)
     open(mf, "w", encoding="utf-8").write(man2)
