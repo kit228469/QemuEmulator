@@ -807,6 +807,16 @@ for _lf in glob.glob(f"{W}/res/layout*/limbo_main.xml"):
             'android:layout_width="match_parent" android:layout_height="wrap_content" '
             'android:text="Как Easy Install в VMware: имя, пароль, язык, редакция — и Windows ставится сама. Нужен ISO Windows и пустой диск. Linux ставится вручную"/>\n'
             '</LinearLayout>\n')
+    def _log_row():
+        return (
+            '<LinearLayout android:orientation="vertical" android:padding="10dp" '
+            'android:layout_width="match_parent" android:layout_height="wrap_content">\n'
+            '    <Button android:id="@+id/qe_log_btn" android:layout_width="match_parent" '
+            'android:layout_height="wrap_content" android:text="Показать журнал эмулятора (диагностика)"/>\n'
+            '    <TextView android:textSize="12sp" android:textColor="@color/qe_text2" '
+            'android:layout_width="match_parent" android:layout_height="wrap_content" '
+            'android:text="Если экран не появился или система падает: нажмите после запуска, скопируйте текст и пришлите разработчику"/>\n'
+            '</LinearLayout>\n')
     def _live_row():
         return (
             '<LinearLayout android:orientation="vertical" android:padding="10dp" '
@@ -828,7 +838,8 @@ for _lf in glob.glob(f"{W}/res/layout*/limbo_main.xml"):
                 + _row("qe_sharerw_val", "Разрешить запись из системы",
                        "Экспериментально: система сможет сохранять файлы в эту папку. Не меняйте папку на телефоне, пока машина запущена")
                 + _row("qe_mon_val", "Монитор производительности",
-                       "В окне машины: загрузка процессора, главный поток, память, температура и перегрев"))
+                       "В окне машины: загрузка процессора, главный поток, память, температура и перегрев")
+                + _log_row())
         _t = _t[:_m.start()] + _ins + _t[_m.start():]
         open(_lf, "w", encoding="utf-8").write(_t)
         log(f"advanced switches added: {os.path.relpath(_lf, W)}")

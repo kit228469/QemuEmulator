@@ -9,6 +9,8 @@ import android.app.Activity;
 import android.app.ActivityManager;
 import android.app.AlertDialog;
 import android.content.Context;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.DialogInterface;
 import android.content.Intent;
 import android.content.IntentFilter;
@@ -47,6 +49,8 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 import java.io.BufferedReader;
+import java.io.InputStreamReader;
+import java.io.RandomAccessFile;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.FileReader;
@@ -1165,8 +1169,8 @@ public final class PerfBoost {
             root.addView(st);
 
             final CheckBox cs = new CheckBox(a);
-            cs.setText("Не сохранять изменения на диск (режим «без следов»)");
-            cs.setChecked(hasSnapshot(curText) || !hasLive(curText));
+            cs.setText("Не сохранять изменения на диск (режим «без следов», может не работать на некоторых устройствах)");
+            cs.setChecked(hasSnapshot(curText));
             root.addView(cs);
 
             ScrollView sc = new ScrollView(a);
@@ -1222,7 +1226,7 @@ public final class PerfBoost {
                 extra.setText(withLive(extra.getText().toString(), useLink, true, snapshot));
             }
             String tune = profile > 0 ? tuneSettings(a, profile) : null;
-            String msg = "Образ «" + image.getName() + "» подключён и будет загружен первым.\n\n"
+            String msg = preflight(a, image) + "Образ «" + image.getName() + "» подключён и будет загружен первым.\n\n"
                     + (tune != null ? tune + "\n" : "")
                     + (snapshot ? "Режим «без следов»: всё, что система запишет, исчезнет после выключения.\n\n" : "")
                     + "Нажмите «Запуск». Жёсткий диск не нужен. Если приложение всё же попросит диск, "
@@ -1235,6 +1239,159 @@ public final class PerfBoost {
             } catch (Throwable ignored) {
             }
         }
+    }
+
+    // ------------------------------------------------------------------ диагностика
+
+    static String selectedText(Activity a, String id) {
+        try {
+            Spinner s = spinnerById(a, id);
+            if (s != null && s.getSelectedItem() != null) return String.valueOf(s.getSelectedItem());
+        } catch (Throwable ignored) {
+        }
+        return "?";
+    }
+
+    private static String checkedText(Activity a, String id) {
+        try {
+            int i = findId(a, id);
+            View v = i != 0 ? a.findViewById(i) : null;
+            if (v instanceof CheckBox) return ((CheckBox) v).isChecked() ? "да" : "нет";
+        } catch (Throwable ignored) {
+        }
+        return "?";
+    }
+
+    /** Сводка настроек машины для журнала и проверки. */
+    static String settingsSummary(Activity a) {
+        StringBuilder b = new StringBuilder();
+        b.append("Android ").append(Build.VERSION.SDK_INT).append(", ").append(Build.MODEL).append("\n");
+        b.append("BIOS: ").append(selectedText(a, "biosval")).append("\n");
+        b.append("Видео: ").append(selectedText(a, "vgacfgval")).append("\n");
+        b.append("Загрузка с: ").append(selectedText(a, "bootfromval")).append("\n");
+        b.append("CD-ROM: ").append(selectedText(a, "cdromimgval")).append("\n");
+        b.append("HDA: ").append(selectedText(a, "hdimgval")).append("\n");
+        b.append("Ядер: ").append(selectedText(a, "cpunumval")).append(", память: ")
+                .append(selectedText(a, "rammemval")).append(", MTTCG: ").append(checkedText(a, "enablemttcgval")).append("\n");
+        try {
+            int ie = findId(a, "extraparamsval");
+            View ev = ie != 0 ? a.findViewById(ie) : null;
+            if (ev instanceof EditText) b.append("Параметры QEMU: ").append(((EditText) ev).getText()).append("\n");
+        } catch (Throwable ignored) {
+        }
+        return b.toString();
+    }
+
+    /** Последние строки журнала приложения (logcat своего процесса), только важное. */
+    static String readLog(boolean importantOnly) {
+        StringBuilder all = new StringBuilder();
+        List<String> lines = new ArrayList<String>();
+        try {
+            java.lang.Process p = Runtime.getRuntime().exec(new String[] {"logcat", "-d", "-v", "time", "-t", "1500"});
+            BufferedReader r = new BufferedReader(new InputStreamReader(p.getInputStream()));
+            String s;
+            while ((s = r.readLine()) != null) lines.add(s);
+            r.close();
+        } catch (Throwable t) {
+            return "Не удалось прочитать журнал: " + t;
+        }
+        List<String> keep = new ArrayList<String>();
+        for (String s : lines) {
+            String l = s.toLowerCase();
+            boolean hit = l.contains("limbo") || l.contains("qemu") || l.contains("vmexecutor") || l.contains("sdl")
+                    || l.contains("error") || l.contains("fail") || l.contains("could not") || l.contains("invalid")
+                    || l.contains("unknown") || l.contains("property") || l.contains("denied") || l.contains("fatal")
+                    || l.contains("exception") || l.contains("no such") || l.contains("-device") || l.contains("-drive");
+            if (hit) keep.add(s);
+        }
+        List<String> use = importantOnly && !keep.isEmpty() ? keep : lines;
+        int from = Math.max(0, use.size() - (importantOnly ? 160 : 120));
+        for (int i = from; i < use.size(); i++) all.append(use.get(i)).append('\n');
+        return all.length() == 0 ? "(журнал пуст)" : all.toString();
+    }
+
+    private static void showLog(final Activity a) {
+        try {
+            final String text = "=== Настройки ===\n" + settingsSummary(a) + "\n=== Журнал ===\n" + readLog(true);
+            TextView tv = new TextView(a);
+            tv.setText(text);
+            tv.setTextSize(10f);
+            tv.setTypeface(Typeface.MONOSPACE);
+            tv.setTextIsSelectable(true);
+            tv.setPadding(24, 12, 24, 12);
+            ScrollView sc = new ScrollView(a);
+            sc.addView(tv);
+            new AlertDialog.Builder(a).setTitle("Журнал эмулятора").setView(sc)
+                    .setPositiveButton("Копировать", new DialogInterface.OnClickListener() {
+                        public void onClick(DialogInterface d, int w) {
+                            try {
+                                ClipboardManager cm = (ClipboardManager) a.getSystemService(Context.CLIPBOARD_SERVICE);
+                                cm.setPrimaryClip(ClipData.newPlainText("QemuEmulator log", text));
+                                Toast.makeText(a, "Скопировано", Toast.LENGTH_LONG).show();
+                            } catch (Throwable ignored) {
+                            }
+                        }
+                    })
+                    .setNeutralButton("Сохранить в файл", new DialogInterface.OnClickListener() {
+                        public void onClick(DialogInterface d, int w) {
+                            try {
+                                File dir = new File(Environment.getExternalStorageDirectory(), "QemuEmulator");
+                                dir.mkdirs();
+                                File f = new File(dir, "qemu-log.txt");
+                                FileOutputStream fo = new FileOutputStream(f);
+                                try {
+                                    fo.write(("=== Настройки ===\n" + settingsSummary(a) + "\n=== Журнал (всё) ===\n"
+                                            + readLog(false)).getBytes("UTF-8"));
+                                } finally {
+                                    fo.close();
+                                }
+                                Toast.makeText(a, "Сохранено: " + f.getAbsolutePath(), Toast.LENGTH_LONG).show();
+                            } catch (Throwable t) {
+                                Toast.makeText(a, "Не удалось сохранить", Toast.LENGTH_LONG).show();
+                            }
+                        }
+                    })
+                    .setNegativeButton("Закрыть", null).show();
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /** Проверка образа и настроек перед Live-запуском: список вероятных причин «чёрного экрана». */
+    static String preflight(Activity a, File image) {
+        StringBuilder w = new StringBuilder();
+        try {
+            if (Build.VERSION.SDK_INT >= 30 && image.getAbsolutePath().startsWith("/storage")
+                    && !Environment.isExternalStorageManager()) {
+                w.append("• Нет «Доступа ко всем файлам»: QEMU не сможет открыть образ. Включите его (кнопка в «Дополнительно»).\n");
+            }
+            if (!image.canRead() || image.length() == 0) {
+                w.append("• Образ не читается или пустой.\n");
+            } else if (image.getName().toLowerCase().endsWith(".iso") && image.length() > 33000) {
+                RandomAccessFile f = new RandomAccessFile(image, "r");
+                try {
+                    byte[] sig = new byte[5];
+                    f.seek(32769);
+                    f.readFully(sig);
+                    if (!"CD001".equals(new String(sig))) {
+                        w.append("• Файл не похож на ISO-образ (возможно, недокачан или повреждён).\n");
+                    }
+                } finally {
+                    f.close();
+                }
+            }
+        } catch (Throwable t) {
+            w.append("• Не удалось проверить образ: ").append(t.getClass().getSimpleName()).append("\n");
+        }
+        String bios = selectedText(a, "biosval");
+        if (MY_BIOS.equals(bios)) {
+            w.append("• Выбран ваш BIOS с меню загрузки. Для проверки выберите bios-256k.bin: у собственного BIOS может не быть вывода на экран.\n");
+        }
+        String vga = selectedText(a, "vgacfgval").toLowerCase();
+        if (vga.contains("vmware") || vga.contains("qxl") || vga.contains("virtio")) {
+            w.append("• Видеокарта «").append(selectedText(a, "vgacfgval"))
+                    .append("»: для Live-систем надёжнее std или cirrus.\n");
+        }
+        return w.length() == 0 ? "" : "ВОЗМОЖНЫЕ ПРОБЛЕМЫ:\n" + w + "\n";
     }
 
     private static void startWizard(final Activity a, EditText extra) {
@@ -1286,6 +1443,17 @@ public final class PerfBoost {
                 lb.setOnClickListener(new View.OnClickListener() {
                     public void onClick(View v) {
                         showLive(a, extra);
+                    }
+                });
+            }
+        }
+        int idLog = findId(a, "qe_log_btn");
+        if (idLog != 0) {
+            View gb = a.findViewById(idLog);
+            if (gb instanceof Button) {
+                gb.setOnClickListener(new View.OnClickListener() {
+                    public void onClick(View v) {
+                        showLog(a);
                     }
                 });
             }
