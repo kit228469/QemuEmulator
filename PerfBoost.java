@@ -1384,7 +1384,7 @@ public final class PerfBoost {
         }
         String bios = selectedText(a, "biosval");
         if (MY_BIOS.equals(bios)) {
-            w.append("• Выбран ваш BIOS с меню загрузки. Для проверки выберите bios-256k.bin: у собственного BIOS может не быть вывода на экран.\n");
+            w.append("• В списке BIOS выбран ваш BIOS напрямую: приложение подключит его как UEFI-флеш, и экран будет чёрным. Выберите его заново, чтобы он подключился через -bios.\n");
         }
         String vga = selectedText(a, "vgacfgval").toLowerCase();
         if (vga.contains("vmware") || vga.contains("qxl") || vga.contains("virtio")) {
@@ -1759,6 +1759,140 @@ public final class PerfBoost {
     /** Наш BIOS должен стоять в списке «BIOS» последним (после edk2-*.fd). */
     static final String MY_BIOS = "bios-qemuemulator-bootmenu.bin";
 
+    /** Приложение подключает «чужие» BIOS как UEFI-флеш (pflash), SeaBIOS так не стартует. Поэтому свой BIOS даём через -bios. */
+    static final String MYBIOS_ARGS = "-bios " + MY_BIOS;
+
+    static boolean hasMyBios(String t) {
+        return t.contains(MYBIOS_ARGS);
+    }
+
+    static String withMyBios(String cur, boolean on) {
+        String t = cur.replace(MYBIOS_ARGS, " ").replaceAll("\\s+", " ").trim();
+        if (on) t = t.length() == 0 ? MYBIOS_ARGS : t + " " + MYBIOS_ARGS;
+        return t;
+    }
+
+    private static EditText extraField(Activity a) {
+        int id = findId(a, "extraparamsval");
+        View v = id != 0 ? a.findViewById(id) : null;
+        return v instanceof EditText ? (EditText) v : null;
+    }
+
+    /** Перехватывает выбор нашего BIOS: Limbo видит обычное имя, а наш файл уходит в Extra params как -bios. */
+    static final class BiosListener implements AdapterView.OnItemSelectedListener {
+        final AdapterView.OnItemSelectedListener delegate;
+        final Activity act;
+        int lastGood = -1;
+
+        BiosListener(AdapterView.OnItemSelectedListener delegate, Activity act) {
+            this.delegate = delegate;
+            this.act = act;
+        }
+
+        public void onItemSelected(AdapterView<?> parent, View view, int pos, long id) {
+            String name = null;
+            try {
+                name = String.valueOf(parent.getItemAtPosition(pos));
+            } catch (Throwable ignored) {
+            }
+            if (MY_BIOS.equals(name)) {
+                handleMine(parent, pos);
+                return;                      // Limbo этот пункт не получает никогда
+            }
+            lastGood = pos;
+            if (delegate != null) delegate.onItemSelected(parent, view, pos, id);
+        }
+
+        private void handleMine(AdapterView<?> parent, int pos) {
+            try {
+                EditText et = extraField(act);
+                if (et != null) et.setText(withMyBios(et.getText().toString(), true));
+            } catch (Throwable ignored) {
+            }
+            int back = lastGood;
+            try {
+                if (back < 0 || back == pos) {
+                    back = -1;
+                    for (int i = 0; i < parent.getCount(); i++) {
+                        if ("bios-256k.bin".equals(String.valueOf(parent.getItemAtPosition(i)))) {
+                            back = i;
+                            break;
+                        }
+                    }
+                    if (back < 0) {
+                        for (int i = 0; i < parent.getCount(); i++) {
+                            String n = String.valueOf(parent.getItemAtPosition(i));
+                            if (!n.equals(MY_BIOS) && !n.endsWith(".fd")) {
+                                back = i;
+                                break;
+                            }
+                        }
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+            try {
+                Toast.makeText(act, "Ваш BIOS включён (через параметр -bios)", Toast.LENGTH_LONG).show();
+            } catch (Throwable ignored) {
+            }
+            try {
+                if (back >= 0 && back != pos) parent.setSelection(back);
+            } catch (Throwable ignored) {
+            }
+        }
+
+        public void onNothingSelected(AdapterView<?> parent) {
+            if (delegate != null) delegate.onNothingSelected(parent);
+        }
+    }
+
+    private static void wrapBiosListener(Activity a, Spinner sp) {
+        try {
+            AdapterView.OnItemSelectedListener cur = sp.getOnItemSelectedListener();
+            if (cur instanceof BiosListener) return;
+            BiosListener bl = new BiosListener(cur, a);
+            Object sel = sp.getSelectedItem();
+            if (sel != null && !MY_BIOS.equals(String.valueOf(sel))) bl.lastGood = sp.getSelectedItemPosition();
+            sp.setOnItemSelectedListener(bl);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static void bindMyBios(final Activity a, final EditText et) {
+        int id = findId(a, "qe_mybios_val");
+        if (id == 0 || et == null) return;
+        View v = a.findViewById(id);
+        if (!(v instanceof CheckBox)) return;
+        final CheckBox cb = (CheckBox) v;
+        final boolean[] sync = {true};
+        cb.setChecked(hasMyBios(et.getText().toString()));
+        sync[0] = false;
+        cb.setOnCheckedChangeListener(new CompoundButton.OnCheckedChangeListener() {
+            public void onCheckedChanged(CompoundButton b, boolean on) {
+                if (sync[0]) return;
+                String cur = et.getText().toString();
+                String next = withMyBios(cur, on);
+                if (!next.equals(cur)) et.setText(next);
+            }
+        });
+        et.addTextChangedListener(new TextWatcher() {
+            public void beforeTextChanged(CharSequence s, int start, int count, int after) {
+            }
+
+            public void onTextChanged(CharSequence s, int start, int before, int count) {
+            }
+
+            public void afterTextChanged(Editable e) {
+                boolean has = hasMyBios(e.toString());
+                if (cb.isChecked() != has) {
+                    sync[0] = true;
+                    cb.setChecked(has);
+                    sync[0] = false;
+                }
+            }
+        });
+    }
+
     static List<String> biosOrder(List<String> cur) {
         List<String> out = new ArrayList<String>();
         for (String s : cur) {
@@ -1768,12 +1902,20 @@ public final class PerfBoost {
         return out;
     }
 
+    private static Activity actOf(Spinner sp) {
+        android.content.Context c = sp.getContext();
+        return c instanceof Activity ? (Activity) c : null;
+    }
+
     private static void fixBios(Spinner sp) {
         try {
             SpinnerAdapter ad = sp.getAdapter();
             if (ad == null || ad.getCount() == 0) return;
             int n = ad.getCount();
-            if (MY_BIOS.equals(String.valueOf(ad.getItem(n - 1)))) return;
+            if (MY_BIOS.equals(String.valueOf(ad.getItem(n - 1)))) {
+                wrapBiosListener(actOf(sp), sp);
+                return;
+            }
             List<String> cur = new ArrayList<String>();
             for (int i = 0; i < n; i++) {
                 cur.add(String.valueOf(ad.getItem(i)));
@@ -1792,6 +1934,7 @@ public final class PerfBoost {
                 int idx = items.indexOf(selName);
                 if (idx >= 0) sp.setSelection(idx, false);
             }
+            wrapBiosListener(actOf(sp), sp);
         } catch (Throwable ignored) {
         }
     }
@@ -1842,6 +1985,7 @@ public final class PerfBoost {
             bindExtras(a, ev instanceof EditText ? (EditText) ev : null);
             if (ev instanceof EditText) {
                 bindShare(a, (EditText) ev);
+                bindMyBios(a, (EditText) ev);
             }
             if (fv instanceof CheckBox && ev instanceof EditText) {
                 final CheckBox fc = (CheckBox) fv;

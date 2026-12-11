@@ -833,6 +833,8 @@ for _lf in glob.glob(f"{W}/res/layout*/limbo_main.xml"):
                 + _row("qe_fast_val", "Быстрая загрузка систем",
                        "Для выбранной машины: без меню загрузки BIOS и без таймера HPET. "
                        "Добавляет параметры в Extra params")
+                + _row("qe_mybios_val", "Мой BIOS с меню загрузки",
+                       "Запускает машину с вашим BIOS (bios-qemuemulator-bootmenu.bin) через параметр -bios. Выбор этого BIOS в списке «Загрузка» делает то же самое")
                 + _row("qe_share_val", "Общая папка с телефоном",
                        "Папка QemuEmulator/Share на телефоне видна в Windows как отдельный диск. Удобно переносить файлы и установщики. Размер до ~500 МБ")
                 + _row("qe_sharerw_val", "Разрешить запись из системы",
