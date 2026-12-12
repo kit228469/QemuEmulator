@@ -17,14 +17,14 @@ import android.content.IntentFilter;
 import android.content.SharedPreferences;
 import android.graphics.Color;
 import android.graphics.Typeface;
+import android.net.LocalSocket;
+import android.net.LocalSocketAddress;
 import android.os.Build;
 import android.os.Debug;
-import android.net.Uri;
 import android.os.Environment;
 import android.os.PerformanceHintManager;
 import android.os.PowerManager;
 import android.os.Process;
-import android.system.Os;
 import android.text.Editable;
 import android.text.TextWatcher;
 import android.view.Gravity;
@@ -49,8 +49,9 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 import java.io.BufferedReader;
+import java.io.IOException;
+import java.io.OutputStream;
 import java.io.InputStreamReader;
-import java.io.RandomAccessFile;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.FileReader;
@@ -93,7 +94,6 @@ public final class PerfBoost {
 
     public static void apply(Activity a) {
         transitions(a);
-        setTmpDir(a);
         try {
             a.getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         } catch (Throwable ignored) {
@@ -389,490 +389,6 @@ public final class PerfBoost {
         }
     }
 
-    // ------------------------------------------- автоустановка Windows (аналог Easy Install)
-
-    static final class EasyParams {
-        int version;          // 0 = Windows 10, 1 = Windows 11, 2 = Windows 7/8
-        boolean x64 = true;
-        boolean ru = true;
-        int edition;          // 0 = Pro, 1 = Home, 2 = свой ключ / номер образа
-        String custom = "";
-        String user = "user";
-        String pass = "";
-        String pc = "QEMU-PC";
-        boolean optimize = true;
-    }
-
-    static final String KEY_PRO = "VK7JG-NPHTM-C97JM-9MPGT-3V66T";   // общедоступный ключ установки Pro (не активирует)
-    static final String KEY_HOME = "YTMG3-N6DKC-DKB77-7M9GH-8HVX7";  // общедоступный ключ установки Home (не активирует)
-
-    static String xmlEscape(String s) {
-        StringBuilder b = new StringBuilder();
-        for (int i = 0; i < s.length(); i++) {
-            char c = s.charAt(i);
-            switch (c) {
-                case '&': b.append("&amp;"); break;
-                case '<': b.append("&lt;"); break;
-                case '>': b.append("&gt;"); break;
-                case '"': b.append("&quot;"); break;
-                case '\'': b.append("&apos;"); break;
-                default: b.append(c);
-            }
-        }
-        return b.toString();
-    }
-
-    static String cleanName(String s, String def, int max) {
-        if (s == null) return def;
-        String t = s.trim().replaceAll("[\\\\/:*?\"<>|,;=\\[\\]+ ]", "");
-        if (t.length() > max) t = t.substring(0, max);
-        return t.length() == 0 ? def : t;
-    }
-
-    static String buildUnattend(EasyParams p) {
-        String arch = p.x64 ? "amd64" : "x86";
-        String lang = p.ru ? "ru-RU" : "en-US";
-        String tz = p.ru ? "Russian Standard Time" : "UTC";
-        boolean modern = p.version != 2;
-        String attrs = " processorArchitecture=\"" + arch + "\" publicKeyToken=\"31bf3856ad364e35\""
-                + " language=\"neutral\" versionScope=\"nonSxS\""
-                + " xmlns:wcm=\"http://schemas.microsoft.com/WMIConfig/2002/State\""
-                + " xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\"";
-
-        String key = null;
-        String index = null;
-        String c = p.custom == null ? "" : p.custom.trim();
-        if (c.indexOf('-') >= 0) {
-            key = c;
-        } else if (c.matches("\\d{1,2}")) {
-            index = c;
-        } else if (modern) {
-            key = p.edition == 1 ? KEY_HOME : KEY_PRO;
-        } else {
-            index = "1";
-        }
-        String user = xmlEscape(cleanName(p.user, "user", 20));
-        String pass = xmlEscape(p.pass == null ? "" : p.pass);
-        String pc = xmlEscape(cleanName(p.pc, "QEMU-PC", 15));
-
-        StringBuilder x = new StringBuilder();
-        x.append("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n");
-        x.append("<unattend xmlns=\"urn:schemas-microsoft-com:unattend\">\n");
-
-        // ---- windowsPE
-        x.append("  <settings pass=\"windowsPE\">\n");
-        x.append("    <component name=\"Microsoft-Windows-International-Core-WinPE\"").append(attrs).append(">\n");
-        x.append("      <SetupUILanguage><UILanguage>").append(lang).append("</UILanguage></SetupUILanguage>\n");
-        x.append("      <InputLocale>").append(lang).append("</InputLocale>\n");
-        x.append("      <SystemLocale>").append(lang).append("</SystemLocale>\n");
-        x.append("      <UILanguage>").append(lang).append("</UILanguage>\n");
-        x.append("      <UserLocale>").append(lang).append("</UserLocale>\n");
-        x.append("    </component>\n");
-        x.append("    <component name=\"Microsoft-Windows-Setup\"").append(attrs).append(">\n");
-        if (p.version == 1) {
-            String[] bypass = {"BypassTPMCheck", "BypassSecureBootCheck", "BypassRAMCheck", "BypassCPUCheck", "BypassStorageCheck"};
-            x.append("      <RunSynchronous>\n");
-            for (int i = 0; i < bypass.length; i++) {
-                x.append("        <RunSynchronousCommand wcm:action=\"add\"><Order>").append(i + 1)
-                        .append("</Order><Path>reg add HKLM\\SYSTEM\\Setup\\LabConfig /v ").append(bypass[i])
-                        .append(" /t REG_DWORD /d 1 /f</Path></RunSynchronousCommand>\n");
-            }
-            x.append("      </RunSynchronous>\n");
-        }
-        x.append("      <DiskConfiguration>\n");
-        x.append("        <WillShowUI>OnError</WillShowUI>\n");
-        x.append("        <Disk wcm:action=\"add\">\n");
-        x.append("          <DiskID>0</DiskID>\n");
-        x.append("          <WillWipeDisk>true</WillWipeDisk>\n");
-        x.append("          <CreatePartitions>\n");
-        x.append("            <CreatePartition wcm:action=\"add\"><Order>1</Order><Type>Primary</Type><Extend>true</Extend></CreatePartition>\n");
-        x.append("          </CreatePartitions>\n");
-        x.append("          <ModifyPartitions>\n");
-        x.append("            <ModifyPartition wcm:action=\"add\"><Order>1</Order><PartitionID>1</PartitionID><Active>true</Active><Format>NTFS</Format><Label>Windows</Label><Letter>C</Letter></ModifyPartition>\n");
-        x.append("          </ModifyPartitions>\n");
-        x.append("        </Disk>\n");
-        x.append("      </DiskConfiguration>\n");
-        x.append("      <ImageInstall>\n");
-        x.append("        <OSImage>\n");
-        if (index != null) {
-            x.append("          <InstallFrom><MetaData wcm:action=\"add\"><Key>/IMAGE/INDEX</Key><Value>").append(index)
-                    .append("</Value></MetaData></InstallFrom>\n");
-        }
-        x.append("          <InstallTo><DiskID>0</DiskID><PartitionID>1</PartitionID></InstallTo>\n");
-        x.append("          <WillShowUI>OnError</WillShowUI>\n");
-        x.append("        </OSImage>\n");
-        x.append("      </ImageInstall>\n");
-        x.append("      <UserData>\n");
-        x.append("        <AcceptEula>true</AcceptEula>\n");
-        if (key != null) {
-            x.append("        <ProductKey><Key>").append(xmlEscape(key)).append("</Key><WillShowUI>OnError</WillShowUI></ProductKey>\n");
-        }
-        x.append("      </UserData>\n");
-        x.append("    </component>\n");
-        x.append("  </settings>\n");
-
-        // ---- specialize
-        x.append("  <settings pass=\"specialize\">\n");
-        x.append("    <component name=\"Microsoft-Windows-Shell-Setup\"").append(attrs).append(">\n");
-        x.append("      <ComputerName>").append(pc).append("</ComputerName>\n");
-        x.append("      <TimeZone>").append(tz).append("</TimeZone>\n");
-        x.append("    </component>\n");
-        x.append("  </settings>\n");
-
-        // ---- oobeSystem
-        x.append("  <settings pass=\"oobeSystem\">\n");
-        x.append("    <component name=\"Microsoft-Windows-International-Core\"").append(attrs).append(">\n");
-        x.append("      <InputLocale>").append(lang).append("</InputLocale>\n");
-        x.append("      <SystemLocale>").append(lang).append("</SystemLocale>\n");
-        x.append("      <UILanguage>").append(lang).append("</UILanguage>\n");
-        x.append("      <UserLocale>").append(lang).append("</UserLocale>\n");
-        x.append("    </component>\n");
-        x.append("    <component name=\"Microsoft-Windows-Shell-Setup\"").append(attrs).append(">\n");
-        x.append("      <OOBE>\n");
-        x.append("        <HideEULAPage>true</HideEULAPage>\n");
-        if (modern) {
-            x.append("        <HideOEMRegistrationScreen>true</HideOEMRegistrationScreen>\n");
-            x.append("        <HideOnlineAccountScreens>true</HideOnlineAccountScreens>\n");
-            x.append("        <HideWirelessSetupInOOBE>true</HideWirelessSetupInOOBE>\n");
-        }
-        x.append("        <NetworkLocation>Home</NetworkLocation>\n");
-        x.append("        <ProtectYourPC>3</ProtectYourPC>\n");
-        x.append("        <SkipMachineOOBE>true</SkipMachineOOBE>\n");
-        x.append("        <SkipUserOOBE>true</SkipUserOOBE>\n");
-        x.append("      </OOBE>\n");
-        x.append("      <UserAccounts>\n");
-        x.append("        <LocalAccounts>\n");
-        x.append("          <LocalAccount wcm:action=\"add\">\n");
-        x.append("            <Name>").append(user).append("</Name>\n");
-        x.append("            <Group>Administrators</Group>\n");
-        x.append("            <Password><Value>").append(pass).append("</Value><PlainText>true</PlainText></Password>\n");
-        x.append("          </LocalAccount>\n");
-        x.append("        </LocalAccounts>\n");
-        x.append("      </UserAccounts>\n");
-        x.append("      <AutoLogon>\n");
-        x.append("        <Enabled>true</Enabled>\n");
-        x.append("        <LogonCount>1</LogonCount>\n");
-        x.append("        <Username>").append(user).append("</Username>\n");
-        x.append("        <Password><Value>").append(pass).append("</Value><PlainText>true</PlainText></Password>\n");
-        x.append("      </AutoLogon>\n");
-        x.append("      <TimeZone>").append(tz).append("</TimeZone>\n");
-        if (p.optimize) {
-            String[] cmds = {
-                "powercfg /h off",
-                "powercfg /change monitor-timeout-ac 0",
-                "powercfg /change standby-timeout-ac 0",
-                "sc config SysMain start= disabled",
-                "sc config WSearch start= disabled",
-                "reg add \"HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\VisualEffects\" /v VisualFXSetting /t REG_DWORD /d 2 /f"};
-            x.append("      <FirstLogonCommands>\n");
-            for (int i = 0; i < cmds.length; i++) {
-                x.append("        <SynchronousCommand wcm:action=\"add\"><Order>").append(i + 1)
-                        .append("</Order><CommandLine>").append(xmlEscape(cmds[i]))
-                        .append("</CommandLine></SynchronousCommand>\n");
-            }
-            x.append("      </FirstLogonCommands>\n");
-        }
-        x.append("    </component>\n");
-        x.append("  </settings>\n");
-        x.append("</unattend>\n");
-        return x.toString();
-    }
-
-    // ----- минимальный ISO9660 + Joliet с одним файлом в корне
-
-    private static void le32(byte[] b, int o, int v) {
-        b[o] = (byte) v; b[o + 1] = (byte) (v >> 8); b[o + 2] = (byte) (v >> 16); b[o + 3] = (byte) (v >> 24);
-    }
-
-    private static void be32(byte[] b, int o, int v) {
-        b[o] = (byte) (v >> 24); b[o + 1] = (byte) (v >> 16); b[o + 2] = (byte) (v >> 8); b[o + 3] = (byte) v;
-    }
-
-    private static void both32(byte[] b, int o, int v) {
-        le32(b, o, v);
-        be32(b, o + 4, v);
-    }
-
-    private static void both16(byte[] b, int o, int v) {
-        b[o] = (byte) v; b[o + 1] = (byte) (v >> 8); b[o + 2] = (byte) (v >> 8); b[o + 3] = (byte) v;
-    }
-
-    private static void fill(byte[] b, int from, int to, int v) {
-        for (int i = from; i < to; i++) b[i] = (byte) v;
-    }
-
-    private static void fillUcs(byte[] b, int from, int to) {
-        for (int i = from; i < to; i++) b[i] = (byte) (((i - from) & 1) == 0 ? 0 : 0x20);
-    }
-
-    private static byte[] ucs2(String s) {
-        byte[] o = new byte[s.length() * 2];
-        for (int i = 0; i < s.length(); i++) {
-            o[2 * i] = (byte) (s.charAt(i) >> 8);
-            o[2 * i + 1] = (byte) s.charAt(i);
-        }
-        return o;
-    }
-
-    private static int dirRecord(byte[] b, int off, int extent, int size, int flags, byte[] name) {
-        int len = 33 + name.length;
-        if ((len & 1) == 1) len++;
-        b[off] = (byte) len;
-        b[off + 1] = 0;
-        both32(b, off + 2, extent);
-        both32(b, off + 10, size);
-        b[off + 18] = 124; b[off + 19] = 1; b[off + 20] = 1; b[off + 21] = 0; b[off + 22] = 0; b[off + 23] = 0; b[off + 24] = 0;
-        b[off + 25] = (byte) flags;
-        b[off + 26] = 0;
-        b[off + 27] = 0;
-        both16(b, off + 28, 1);
-        b[off + 32] = (byte) name.length;
-        System.arraycopy(name, 0, b, off + 33, name.length);
-        return len;
-    }
-
-    private static void volDescriptor(byte[] img, int sector, boolean joliet, int volSectors,
-                                      int ptL, int ptM, int root) {
-        int o = sector * 2048;
-        byte[] sp = new byte[2048];
-        sp[0] = (byte) (joliet ? 2 : 1);
-        sp[1] = 'C'; sp[2] = 'D'; sp[3] = '0'; sp[4] = '0'; sp[5] = '1';
-        sp[6] = 1;
-        if (joliet) {
-            fillUcs(sp, 8, 40);
-            fillUcs(sp, 40, 72);
-            byte[] vid = ucs2("QEMUUNATTEND");
-            System.arraycopy(vid, 0, sp, 40, vid.length);
-            sp[88] = 0x25; sp[89] = 0x2F; sp[90] = 0x45;
-            fillUcs(sp, 190, 702);
-            fillUcs(sp, 702, 813);
-        } else {
-            fill(sp, 8, 40, 0x20);
-            fill(sp, 40, 72, 0x20);
-            byte[] vid = "QEMUUNATTEND".getBytes();
-            System.arraycopy(vid, 0, sp, 40, vid.length);
-            fill(sp, 190, 813, 0x20);
-        }
-        both32(sp, 80, volSectors);
-        both16(sp, 120, 1);
-        both16(sp, 124, 1);
-        both16(sp, 128, 2048);
-        both32(sp, 132, 10);
-        le32(sp, 140, ptL);
-        be32(sp, 148, ptM);
-        dirRecord(sp, 156, root, 2048, 2, new byte[] {0});
-        String d0 = "2024010100000000";
-        String dz = "0000000000000000";
-        String[] dates = {d0, d0, dz, dz};
-        for (int i = 0; i < 4; i++) {
-            byte[] d = dates[i].getBytes();
-            System.arraycopy(d, 0, sp, 813 + i * 17, 16);
-            sp[813 + i * 17 + 16] = 0;
-        }
-        sp[881] = 1;
-        System.arraycopy(sp, 0, img, o, 2048);
-    }
-
-    static byte[] buildIso(String isoName, String jolietName, byte[] data) {
-        final int PVD = 16, SVD = 17, END = 18, PTL = 19, PTM = 20, JPTL = 21, JPTM = 22, ROOT = 23, JROOT = 24, FILE = 25;
-        int fileSectors = Math.max(1, (data.length + 2047) / 2048);
-        int total = FILE + fileSectors;
-        byte[] img = new byte[total * 2048];
-
-        volDescriptor(img, PVD, false, total, PTL, PTM, ROOT);
-        volDescriptor(img, SVD, true, total, JPTL, JPTM, JROOT);
-        int e = END * 2048;
-        img[e] = (byte) 255; img[e + 1] = 'C'; img[e + 2] = 'D'; img[e + 3] = '0'; img[e + 4] = '0'; img[e + 5] = '1'; img[e + 6] = 1;
-
-        // таблицы путей: единственная запись — корень
-        int[] ptSectors = {PTL, JPTL};
-        for (int i = 0; i < 2; i++) {
-            int o = ptSectors[i] * 2048;
-            img[o] = 1; img[o + 1] = 0;
-            le32(img, o + 2, i == 0 ? ROOT : JROOT);
-            img[o + 6] = 1; img[o + 7] = 0;
-            img[o + 8] = 0; img[o + 9] = 0;
-        }
-        int[] ptmSectors = {PTM, JPTM};
-        for (int i = 0; i < 2; i++) {
-            int o = ptmSectors[i] * 2048;
-            img[o] = 1; img[o + 1] = 0;
-            be32(img, o + 2, i == 0 ? ROOT : JROOT);
-            img[o + 6] = 0; img[o + 7] = 1;
-            img[o + 8] = 0; img[o + 9] = 0;
-        }
-
-        // корневые каталоги
-        for (int k = 0; k < 2; k++) {
-            int rootSector = k == 0 ? ROOT : JROOT;
-            int o = rootSector * 2048;
-            int off = 0;
-            off += dirRecord(img, o + off, rootSector, 2048, 2, new byte[] {0});
-            off += dirRecord(img, o + off, rootSector, 2048, 2, new byte[] {1});
-            byte[] nm = k == 0 ? isoName.getBytes() : ucs2(jolietName);
-            dirRecord(img, o + off, FILE, data.length, 0, nm);
-        }
-        System.arraycopy(data, 0, img, FILE * 2048, data.length);
-        return img;
-    }
-
-    static byte[] unattendIso(EasyParams p) {
-        byte[] xml;
-        try {
-            xml = buildUnattend(p).getBytes("UTF-8");
-        } catch (java.io.UnsupportedEncodingException e) {
-            xml = buildUnattend(p).getBytes();
-        }
-        return buildIso("AUTOUNATTEND.XML;1", "autounattend.xml", xml);
-    }
-
-    static String easyArgs(String isoPath) {
-        return "-device ahci,id=qeahci -drive if=none,id=qeunat,media=cdrom,readonly=on,file=" + isoPath
-                + " -device ide-cd,drive=qeunat,bus=qeahci.0";
-    }
-
-    static String withEasy(String cur, String isoPath, boolean on) {
-        String t = cur;
-        int i = t.indexOf("-device ahci,id=qeahci -drive");
-        while (i >= 0) {
-            int endMark = t.indexOf("bus=qeahci.0", i);
-            if (endMark < 0) break;
-            t = (t.substring(0, i) + " " + t.substring(endMark + "bus=qeahci.0".length())).trim();
-            i = t.indexOf("-device ahci,id=qeahci -drive");
-        }
-        t = t.replaceAll("\\s+", " ").trim();
-        if (on) t = t.length() == 0 ? easyArgs(isoPath) : t + " " + easyArgs(isoPath);
-        return t;
-    }
-
-    private static TextView label(Activity a, String text) {
-        TextView t = new TextView(a);
-        t.setText(text);
-        t.setTextSize(13f);
-        t.setPadding(0, 14, 0, 2);
-        return t;
-    }
-
-    private static Spinner choice(Activity a, String[] items) {
-        Spinner s = new Spinner(a);
-        ArrayAdapter<String> ad = new ArrayAdapter<String>(a, android.R.layout.simple_spinner_item, items);
-        ad.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
-        s.setAdapter(ad);
-        return s;
-    }
-
-    private static EditText field(Activity a, String def, String hint) {
-        EditText e = new EditText(a);
-        e.setSingleLine(true);
-        e.setText(def);
-        e.setHint(hint);
-        return e;
-    }
-
-    private static void showEasyInstall(final Activity a, final EditText extra) {
-        try {
-            final LinearLayout root = new LinearLayout(a);
-            root.setOrientation(LinearLayout.VERTICAL);
-            root.setPadding(36, 12, 36, 12);
-
-            TextView intro = new TextView(a);
-            intro.setText("Windows поставится сама, без вопросов. Нужен ISO-образ Windows (его вы подключаете сами) и пустой диск.");
-            intro.setTextSize(13f);
-            root.addView(intro);
-
-            root.addView(label(a, "Версия Windows"));
-            final Spinner sv = choice(a, new String[] {"Windows 10", "Windows 11", "Windows 7 / 8"});
-            root.addView(sv);
-            root.addView(label(a, "Разрядность образа"));
-            final Spinner sa = choice(a, new String[] {"64 бит", "32 бита"});
-            root.addView(sa);
-            root.addView(label(a, "Язык"));
-            final Spinner sl = choice(a, new String[] {"Русский", "English"});
-            root.addView(sl);
-            root.addView(label(a, "Редакция"));
-            final Spinner se = choice(a, new String[] {"Pro", "Home", "Свой ключ или номер образа (поле ниже)"});
-            root.addView(se);
-            root.addView(label(a, "Свой ключ (XXXXX-XXXXX-…) или номер образа в ISO (1, 2, …) — необязательно"));
-            final EditText ek = field(a, "", "пусто = общий ключ установки");
-            root.addView(ek);
-            root.addView(label(a, "Имя пользователя"));
-            final EditText eu = field(a, "user", "user");
-            root.addView(eu);
-            root.addView(label(a, "Пароль (можно пустой)"));
-            final EditText ep = field(a, "", "пусто = без пароля");
-            root.addView(ep);
-            root.addView(label(a, "Имя компьютера"));
-            final EditText ec = field(a, "QEMU-PC", "QEMU-PC");
-            root.addView(ec);
-            final CheckBox co = new CheckBox(a);
-            co.setText("Оптимизировать Windows для эмулятора (без гибернации, индексации и эффектов)");
-            co.setChecked(true);
-            root.addView(co);
-
-            ScrollView sc = new ScrollView(a);
-            sc.addView(root);
-
-            new AlertDialog.Builder(a).setTitle("Автоустановка Windows").setView(sc)
-                    .setPositiveButton("Подготовить", new DialogInterface.OnClickListener() {
-                        public void onClick(DialogInterface d, int w) {
-                            EasyParams p = new EasyParams();
-                            p.version = sv.getSelectedItemPosition();
-                            p.x64 = sa.getSelectedItemPosition() == 0;
-                            p.ru = sl.getSelectedItemPosition() == 0;
-                            p.edition = se.getSelectedItemPosition();
-                            p.custom = ek.getText().toString();
-                            p.user = eu.getText().toString();
-                            p.pass = ep.getText().toString();
-                            p.pc = ec.getText().toString();
-                            p.optimize = co.isChecked();
-                            prepareEasyInstall(a, extra, p);
-                        }
-                    })
-                    .setNeutralButton("Убрать автоустановку", new DialogInterface.OnClickListener() {
-                        public void onClick(DialogInterface d, int w) {
-                            if (extra != null) extra.setText(withEasy(extra.getText().toString(), "", false));
-                            Toast.makeText(a, "Автоустановка убрана из параметров", Toast.LENGTH_LONG).show();
-                        }
-                    })
-                    .setNegativeButton("Отмена", null).show();
-        } catch (Throwable ignored) {
-        }
-    }
-
-    private static void prepareEasyInstall(Activity a, EditText extra, EasyParams p) {
-        try {
-            File dir = new File(a.getFilesDir(), "easyinstall");
-            dir.mkdirs();
-            File iso = new File(dir, "unattend.iso");
-            FileOutputStream fo = new FileOutputStream(iso);
-            try {
-                fo.write(unattendIso(p));
-            } finally {
-                fo.close();
-            }
-            if (extra != null) {
-                extra.setText(withEasy(extra.getText().toString(), iso.getAbsolutePath(), true));
-            }
-            int pos = p.version == 2 ? 2 : 1;
-            String tune = tuneSettings(a, pos);
-            String msg = "Файл ответов записан и подключён к машине как второй CD-диск.\n\n"
-                    + (tune != null ? tune + "\n" : "")
-                    + "Осталось 4 шага:\n"
-                    + "1. «Сменные диски» → CDROM: выберите ISO Windows.\n"
-                    + "2. «Диски» → создайте пустой диск (qcow2, от 40 ГБ) и назначьте его как HDA.\n"
-                    + "3. «Загрузка» → Загружаться с: CD-ROM.\n"
-                    + "4. Нажмите «Запуск» и ждите: установка пройдёт сама (30–90 минут). "
-                    + "После установки нажмите «Автоустановка → Убрать», а загрузку верните на жёсткий диск.";
-            new AlertDialog.Builder(a).setTitle("Автоустановка подготовлена").setMessage(msg)
-                    .setPositiveButton("Понятно", null).show();
-        } catch (Throwable t) {
-            try {
-                Toast.makeText(a, "Не удалось подготовить автоустановку", Toast.LENGTH_LONG).show();
-            } catch (Throwable ignored) {
-            }
-        }
-    }
-
     // ------------------------------------------------ общая папка телефон <-> система
 
     static String shareArgs(String path, boolean rw) {
@@ -973,272 +489,6 @@ public final class PerfBoost {
                 sync[0] = false;
             }
         });
-    }
-
-    // ------------------------------------- запуск систем без установки (Live-режим)
-
-    static String liveArgs(String isoPath) {
-        return "-device ahci,id=qelive -drive if=none,id=qelive0,media=cdrom,readonly=on,file=" + isoPath
-                + " -device ide-cd,drive=qelive0,bus=qelive.0,bootindex=0";
-    }
-
-    static boolean hasLive(String t) {
-        return t.contains("-device ahci,id=qelive -drive");
-    }
-
-    /** Убирает/добавляет Live-образ и токен -snapshot («без сохранения изменений»). */
-    static String withLive(String cur, String isoPath, boolean on, boolean snapshot) {
-        String t = cur;
-        int i = t.indexOf("-device ahci,id=qelive -drive");
-        while (i >= 0) {
-            int endMark = t.indexOf("bootindex=0", i);
-            if (endMark < 0) break;
-            t = (t.substring(0, i) + " " + t.substring(endMark + "bootindex=0".length())).trim();
-            i = t.indexOf("-device ahci,id=qelive -drive");
-        }
-        StringBuilder b = new StringBuilder();
-        for (String tok : t.split("\\s+")) {
-            if (tok.length() == 0 || tok.equals("-snapshot")) continue;
-            if (b.length() > 0) b.append(' ');
-            b.append(tok);
-        }
-        t = b.toString();
-        if (on) {
-            t = t.length() == 0 ? liveArgs(isoPath) : t + " " + liveArgs(isoPath);
-            if (snapshot) t = t + " -snapshot";
-        }
-        return t;
-    }
-
-    static boolean hasSnapshot(String t) {
-        for (String tok : t.split("\\s+")) {
-            if (tok.equals("-snapshot")) return true;
-        }
-        return false;
-    }
-
-    /** QEMU пишет временные файлы режима -snapshot в TMPDIR; на Android /tmp нет. */
-    private static void setTmpDir(Activity a) {
-        try {
-            Os.setenv("TMPDIR", a.getCacheDir().getAbsolutePath(), true);
-        } catch (Throwable ignored) {
-        }
-    }
-
-    static String sizeText(long bytes) {
-        if (bytes >= 1024L * 1024L * 1024L) return (bytes * 10 / (1024L * 1024L * 1024L)) / 10.0 + " ГБ";
-        return (bytes / (1024L * 1024L)) + " МБ";
-    }
-
-    private static boolean isImage(String name) {
-        String n = name.toLowerCase();
-        return n.endsWith(".iso") || n.endsWith(".img");
-    }
-
-    interface PickCallback {
-        void onPick(File f);
-    }
-
-    /** Простой выбор образа (.iso/.img) из памяти телефона. */
-    private static void pickImage(final Activity a, File dir, final PickCallback cb) {
-        try {
-            File[] kids = dir.listFiles();
-            final List<File> shown = new ArrayList<File>();
-            final List<String> labels = new ArrayList<String>();
-            File parent = dir.getParentFile();
-            if (parent != null && parent.canRead()) {
-                shown.add(parent);
-                labels.add("↑ Вверх");
-            }
-            if (kids != null) {
-                List<File> folders = new ArrayList<File>();
-                List<File> files = new ArrayList<File>();
-                for (File k : kids) {
-                    if (k.getName().startsWith(".")) continue;
-                    if (k.isDirectory()) folders.add(k);
-                    else if (isImage(k.getName())) files.add(k);
-                }
-                Comparator<File> byName = new Comparator<File>() {
-                    public int compare(File x, File y) {
-                        return x.getName().compareToIgnoreCase(y.getName());
-                    }
-                };
-                Collections.sort(folders, byName);
-                Collections.sort(files, byName);
-                for (File f : folders) {
-                    shown.add(f);
-                    labels.add("▸ " + f.getName());
-                }
-                for (File f : files) {
-                    shown.add(f);
-                    labels.add(f.getName() + "  (" + sizeText(f.length()) + ")");
-                }
-            }
-            if (labels.isEmpty()) labels.add("(пусто или нет доступа)");
-            String[] arr = labels.toArray(new String[0]);
-            new AlertDialog.Builder(a).setTitle(dir.getAbsolutePath()).setItems(arr,
-                    new DialogInterface.OnClickListener() {
-                        public void onClick(DialogInterface d, int which) {
-                            if (which >= shown.size()) return;
-                            File f = shown.get(which);
-                            if (f.isDirectory()) {
-                                a.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-                                        .putString("lastdir", f.getAbsolutePath()).apply();
-                                pickImage(a, f, cb);
-                            } else {
-                                cb.onPick(f);
-                            }
-                        }
-                    }).setNegativeButton("Отмена", null).show();
-        } catch (Throwable ignored) {
-        }
-    }
-
-    private static File startDir(Activity a) {
-        try {
-            String last = a.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString("lastdir", null);
-            if (last != null && new File(last).isDirectory()) return new File(last);
-        } catch (Throwable ignored) {
-        }
-        try {
-            File d = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
-            if (d != null && d.isDirectory()) return d;
-        } catch (Throwable ignored) {
-        }
-        return Environment.getExternalStorageDirectory();
-    }
-
-    static final String[] SITE_NAMES = {
-            "Ubuntu (Live)", "Debian Live", "Linux Mint", "Alpine Linux (очень лёгкий)", "Tiny Core Linux (~20 МБ)",
-            "Puppy Linux", "KolibriOS (~2 МБ)", "ReactOS (Windows-совместимая)", "FreeDOS", "Haiku", "Android-x86"};
-    static final String[] SITE_URLS = {
-            "https://ubuntu.com/download/desktop", "https://www.debian.org/CD/live/",
-            "https://linuxmint.com/download.php", "https://alpinelinux.org/downloads/",
-            "http://tinycorelinux.net/downloads.html", "https://puppylinux-woof-ce.github.io/",
-            "https://kolibrios.org/en/", "https://reactos.org/download/", "https://www.freedos.org/download/",
-            "https://www.haiku-os.org/get-haiku/", "https://www.android-x86.org/download"};
-
-    private static void showSites(final Activity a) {
-        try {
-            new AlertDialog.Builder(a).setTitle("Где взять образы (официальные сайты)")
-                    .setItems(SITE_NAMES, new DialogInterface.OnClickListener() {
-                        public void onClick(DialogInterface d, int which) {
-                            try {
-                                a.startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(SITE_URLS[which])));
-                            } catch (Throwable t) {
-                                Toast.makeText(a, "Не удалось открыть браузер", Toast.LENGTH_LONG).show();
-                            }
-                        }
-                    }).setNegativeButton("Назад", null).show();
-        } catch (Throwable ignored) {
-        }
-    }
-
-    private static void showLive(final Activity a, final EditText extra) {
-        try {
-            final File[] chosen = new File[1];
-            final LinearLayout root = new LinearLayout(a);
-            root.setOrientation(LinearLayout.VERTICAL);
-            root.setPadding(36, 12, 36, 12);
-
-            String curText = extra != null ? extra.getText().toString() : "";
-            TextView intro = new TextView(a);
-            intro.setText("Система загрузится прямо с образа, как с флешки. Ничего не устанавливается, жёсткий диск не нужен."
-                    + (hasLive(curText) ? "\n\nСейчас Live-образ уже подключён к этой машине." : ""));
-            intro.setTextSize(13f);
-            root.addView(intro);
-
-            final TextView pickedLabel = label(a, "Образ не выбран");
-            Button pick = new Button(a);
-            pick.setText("Выбрать образ ISO / IMG…");
-            pick.setOnClickListener(new View.OnClickListener() {
-                public void onClick(View v) {
-                    pickImage(a, startDir(a), new PickCallback() {
-                        public void onPick(File f) {
-                            chosen[0] = f;
-                            pickedLabel.setText("Выбран: " + f.getName() + "  (" + sizeText(f.length()) + ")");
-                        }
-                    });
-                }
-            });
-            root.addView(pick);
-            root.addView(pickedLabel);
-
-            root.addView(label(a, "Тип системы (подберёт параметры)"));
-            final Spinner st = choice(a, new String[] {"Linux (Live)", "Windows PE / Live", "DOS / старые системы", "Другое"});
-            root.addView(st);
-
-            final CheckBox cs = new CheckBox(a);
-            cs.setText("Не сохранять изменения на диск (режим «без следов», может не работать на некоторых устройствах)");
-            cs.setChecked(hasSnapshot(curText));
-            root.addView(cs);
-
-            ScrollView sc = new ScrollView(a);
-            sc.addView(root);
-
-            new AlertDialog.Builder(a).setTitle("Запуск без установки").setView(sc)
-                    .setPositiveButton("Подготовить запуск", new DialogInterface.OnClickListener() {
-                        public void onClick(DialogInterface d, int w) {
-                            if (chosen[0] == null) {
-                                Toast.makeText(a, "Сначала выберите образ", Toast.LENGTH_LONG).show();
-                                showLive(a, extra);
-                                return;
-                            }
-                            int[] map = {5, 2, 4, 0};
-                            prepareLive(a, extra, chosen[0], map[st.getSelectedItemPosition()], cs.isChecked());
-                        }
-                    })
-                    .setNeutralButton("Убрать Live-образ", new DialogInterface.OnClickListener() {
-                        public void onClick(DialogInterface d, int w) {
-                            if (extra != null) extra.setText(withLive(extra.getText().toString(), "", false, false));
-                            Toast.makeText(a, "Live-образ убран из параметров", Toast.LENGTH_LONG).show();
-                        }
-                    })
-                    .setNegativeButton("Где взять образы", new DialogInterface.OnClickListener() {
-                        public void onClick(DialogInterface d, int w) {
-                            showSites(a);
-                        }
-                    }).show();
-        } catch (Throwable ignored) {
-        }
-    }
-
-    private static void prepareLive(Activity a, EditText extra, File image, int profile, boolean snapshot) {
-        try {
-            File dir = new File(a.getFilesDir(), "live");
-            dir.mkdirs();
-            File link = new File(dir, "live.iso");
-            String useLink = link.getAbsolutePath();
-            try {
-                link.delete();
-                Os.symlink(image.getAbsolutePath(), useLink);
-            } catch (Throwable t) {
-                // без символической ссылки годится только путь без пробелов и запятых
-                String p = image.getAbsolutePath();
-                if (p.indexOf(' ') >= 0 || p.indexOf(',') >= 0) {
-                    Toast.makeText(a, "Путь к образу содержит пробелы или запятые: переименуйте файл или папку",
-                            Toast.LENGTH_LONG).show();
-                    return;
-                }
-                useLink = p;
-            }
-            if (extra != null) {
-                extra.setText(withLive(extra.getText().toString(), useLink, true, snapshot));
-            }
-            String tune = profile > 0 ? tuneSettings(a, profile) : null;
-            String msg = preflight(a, image) + "Образ «" + image.getName() + "» подключён и будет загружен первым.\n\n"
-                    + (tune != null ? tune + "\n" : "")
-                    + (snapshot ? "Режим «без следов»: всё, что система запишет, исчезнет после выключения.\n\n" : "")
-                    + "Нажмите «Запуск». Жёсткий диск не нужен. Если приложение всё же попросит диск, "
-                    + "выберите любой пустой.\n\nЧтобы вернуться к обычной работе, откройте это окно и нажмите «Убрать Live-образ».";
-            new AlertDialog.Builder(a).setTitle("Live-запуск подготовлен").setMessage(msg)
-                    .setPositiveButton("Понятно", null).show();
-        } catch (Throwable t) {
-            try {
-                Toast.makeText(a, "Не удалось подготовить запуск", Toast.LENGTH_LONG).show();
-            } catch (Throwable ignored) {
-            }
-        }
     }
 
     // ------------------------------------------------------------------ диагностика
@@ -1356,42 +606,329 @@ public final class PerfBoost {
         }
     }
 
-    /** Проверка образа и настроек перед Live-запуском: список вероятных причин «чёрного экрана». */
-    static String preflight(Activity a, File image) {
-        StringBuilder w = new StringBuilder();
-        try {
-            if (Build.VERSION.SDK_INT >= 30 && image.getAbsolutePath().startsWith("/storage")
-                    && !Environment.isExternalStorageManager()) {
-                w.append("• Нет «Доступа ко всем файлам»: QEMU не сможет открыть образ. Включите его (кнопка в «Дополнительно»).\n");
+    // ----------------------------------- очистка остатков удалённых режимов (Live, автоустановка)
+
+    static boolean hasLegacy(String t) {
+        return t.contains("-device ahci,id=qelive -drive") || t.contains("-device ahci,id=qeahci -drive");
+    }
+
+    static String stripLegacy(String cur) {
+        String t = cur;
+        String[][] blocks = {{"-device ahci,id=qelive -drive", "bootindex=0"}, {"-device ahci,id=qeahci -drive", "bus=qeahci.0"}};
+        for (String[] bl : blocks) {
+            int i = t.indexOf(bl[0]);
+            while (i >= 0) {
+                int end = t.indexOf(bl[1], i);
+                if (end < 0) break;
+                t = (t.substring(0, i) + " " + t.substring(end + bl[1].length())).trim();
+                i = t.indexOf(bl[0]);
             }
-            if (!image.canRead() || image.length() == 0) {
-                w.append("• Образ не читается или пустой.\n");
-            } else if (image.getName().toLowerCase().endsWith(".iso") && image.length() > 33000) {
-                RandomAccessFile f = new RandomAccessFile(image, "r");
-                try {
-                    byte[] sig = new byte[5];
-                    f.seek(32769);
-                    f.readFully(sig);
-                    if (!"CD001".equals(new String(sig))) {
-                        w.append("• Файл не похож на ISO-образ (возможно, недокачан или повреждён).\n");
-                    }
-                } finally {
-                    f.close();
+        }
+        StringBuilder b = new StringBuilder();
+        for (String tok : t.split("\\s+")) {
+            if (tok.length() == 0 || tok.equals("-snapshot")) continue;
+            if (b.length() > 0) b.append(' ');
+            b.append(tok);
+        }
+        return b.toString();
+    }
+
+    private static void bindCleanup(final EditText et) {
+        if (et == null) return;
+        String t0 = et.getText().toString();
+        if (hasLegacy(t0)) et.setText(stripLegacy(t0));
+        et.addTextChangedListener(new TextWatcher() {
+            public void beforeTextChanged(CharSequence s, int start, int count, int after) {
+            }
+
+            public void onTextChanged(CharSequence s, int start, int before, int count) {
+            }
+
+            public void afterTextChanged(Editable e) {
+                final String t = e.toString();
+                if (hasLegacy(t)) {
+                    et.post(new Runnable() {
+                        public void run() {
+                            String cur = et.getText().toString();
+                            if (hasLegacy(cur)) et.setText(stripLegacy(cur));
+                        }
+                    });
                 }
             }
-        } catch (Throwable t) {
-            w.append("• Не удалось проверить образ: ").append(t.getClass().getSimpleName()).append("\n");
+        });
+    }
+
+    // ---------------------------------- управление запущенной машиной (как в VirtualBox / VMware)
+
+    /** Одна команда QMP по unix-сокету cache/qmpsocket; возвращает строку ответа ({"return":...} или {"error":...}). */
+    static String qmpRaw(File cacheDir, String command, int timeoutMs) throws IOException {
+        LocalSocket s = new LocalSocket();
+        try {
+            s.connect(new LocalSocketAddress(new File(cacheDir, "qmpsocket").getAbsolutePath(),
+                    LocalSocketAddress.Namespace.FILESYSTEM));
+            s.setSoTimeout(timeoutMs);
+            BufferedReader r = new BufferedReader(new InputStreamReader(s.getInputStream(), "UTF-8"));
+            OutputStream o = s.getOutputStream();
+            r.readLine();                                   // приветствие QEMU
+            o.write("{\"execute\":\"qmp_capabilities\"}\n".getBytes("UTF-8"));
+            o.flush();
+            readQmpReply(r);
+            o.write((command + "\n").getBytes("UTF-8"));
+            o.flush();
+            return readQmpReply(r);
+        } finally {
+            try {
+                s.close();
+            } catch (Throwable ignored) {
+            }
         }
-        String bios = selectedText(a, "biosval");
-        if (MY_BIOS.equals(bios)) {
-            w.append("• В списке BIOS выбран ваш BIOS напрямую: приложение подключит его как UEFI-флеш, и экран будет чёрным. Выберите его заново, чтобы он подключился через -bios.\n");
+    }
+
+    private static String readQmpReply(BufferedReader r) throws IOException {
+        String line;
+        while ((line = r.readLine()) != null) {
+            if (line.contains("\"return\"") || line.contains("\"error\"")) return line;
         }
-        String vga = selectedText(a, "vgacfgval").toLowerCase();
-        if (vga.contains("vmware") || vga.contains("qxl") || vga.contains("virtio")) {
-            w.append("• Видеокарта «").append(selectedText(a, "vgacfgval"))
-                    .append("»: для Live-систем надёжнее std или cirrus.\n");
+        throw new IOException("QMP закрыл соединение");
+    }
+
+    static boolean qmpIsError(String reply) {
+        return reply.contains("\"error\"");
+    }
+
+    /** Достаёт строку из {"return": "..."} или описание ошибки; раскрывает экранированные символы и юникод-коды. */
+    static String qmpText(String reply) {
+        String key = qmpIsError(reply) ? "\"desc\"" : "\"return\"";
+        int k = reply.indexOf(key);
+        if (k < 0) return "";
+        int q = reply.indexOf('"', reply.indexOf(':', k) + 1);
+        if (q < 0) return "";
+        StringBuilder b = new StringBuilder();
+        for (int i = q + 1; i < reply.length(); i++) {
+            char c = reply.charAt(i);
+            if (c == '"') break;
+            if (c == '\\' && i + 1 < reply.length()) {
+                char n = reply.charAt(++i);
+                switch (n) {
+                    case 'n': b.append('\n'); break;
+                    case 't': b.append('\t'); break;
+                    case 'r': break;
+                    case 'u':
+                        if (i + 4 < reply.length()) {
+                            try {
+                                b.append((char) Integer.parseInt(reply.substring(i + 1, i + 5), 16));
+                            } catch (NumberFormatException e) {
+                                // пропускаем
+                            }
+                            i += 4;
+                        }
+                        break;
+                    default: b.append(n);
+                }
+            } else {
+                b.append(c);
+            }
         }
-        return w.length() == 0 ? "" : "ВОЗМОЖНЫЕ ПРОБЛЕМЫ:\n" + w + "\n";
+        return b.toString().trim();
+    }
+
+    static String hmpCommand(String line) {
+        return "{\"execute\":\"human-monitor-command\",\"arguments\":{\"command-line\":\"" + line + "\"}}";
+    }
+
+    static String sendKeysCommand(String... qcodes) {
+        StringBuilder b = new StringBuilder("{\"execute\":\"send-key\",\"arguments\":{\"keys\":[");
+        for (int i = 0; i < qcodes.length; i++) {
+            if (i > 0) b.append(',');
+            b.append("{\"type\":\"qcode\",\"data\":\"").append(qcodes[i]).append("\"}");
+        }
+        return b.append("],\"hold-time\":120}}").toString();
+    }
+
+    static String cleanSnapName(String s) {
+        String t = s == null ? "" : s.trim().replaceAll("[^A-Za-z0-9_-]", "");
+        if (t.length() > 40) t = t.substring(0, 40);
+        return t;
+    }
+
+    interface QmpDone {
+        void done(boolean ok, String text);
+    }
+
+    /** Выполняет QMP-команду в фоне и возвращает результат в основном потоке. */
+    static void qmpAsync(final Activity a, final String command, final int timeoutMs, final QmpDone cb) {
+        new Thread(new Runnable() {
+            public void run() {
+                boolean ok;
+                String text;
+                try {
+                    String reply = qmpRaw(a.getCacheDir(), command, timeoutMs);
+                    ok = !qmpIsError(reply);
+                    text = qmpText(reply);
+                } catch (Throwable t) {
+                    ok = false;
+                    text = "Машина не запущена или канал управления занят";
+                }
+                final boolean fok = ok;
+                final String ftext = text;
+                a.runOnUiThread(new Runnable() {
+                    public void run() {
+                        try {
+                            cb.done(fok, ftext);
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                });
+            }
+        }, "qe-qmp").start();
+    }
+
+    private static void qmpToast(final Activity a, String command, final String okText) {
+        qmpAsync(a, command, 8000, new QmpDone() {
+            public void done(boolean ok, String text) {
+                String msg = ok ? okText : (text.length() > 0 ? text : "Ошибка");
+                Toast.makeText(a, msg, Toast.LENGTH_LONG).show();
+            }
+        });
+    }
+
+    static final String[] KEY_NAMES = {"Ctrl+Alt+Del", "Win (меню «Пуск»)", "Alt+Tab", "Alt+F4",
+            "Ctrl+Shift+Esc (диспетчер задач)", "Ctrl+Esc", "Print Screen", "Esc", "Tab",
+            "F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "F10", "F11", "F12"};
+    static final String[][] KEY_CODES = {{"ctrl", "alt", "delete"}, {"meta_l"}, {"alt", "tab"}, {"alt", "f4"},
+            {"ctrl", "shift", "esc"}, {"ctrl", "esc"}, {"print"}, {"esc"}, {"tab"},
+            {"f1"}, {"f2"}, {"f3"}, {"f4"}, {"f5"}, {"f6"}, {"f7"}, {"f8"}, {"f9"}, {"f10"}, {"f11"}, {"f12"}};
+
+    private static void showKeys(final Activity a) {
+        try {
+            new AlertDialog.Builder(a).setTitle("Отправить клавиши в систему").setItems(KEY_NAMES,
+                    new DialogInterface.OnClickListener() {
+                        public void onClick(DialogInterface d, int which) {
+                            qmpToast(a, sendKeysCommand(KEY_CODES[which]), "Отправлено: " + KEY_NAMES[which]);
+                        }
+                    }).setNegativeButton("Назад", null).show();
+        } catch (Throwable ignored) {
+        }
+    }
+
+    static final String[] VM_MENU = {"Ctrl+Alt+Del", "Другие клавиши…", "Пауза", "Продолжить",
+            "Перезагрузить (reset)", "Выключить через ACPI", "Снимки…"};
+
+    static void showVmMenu(final Activity a) {
+        try {
+            new AlertDialog.Builder(a).setTitle("Управление машиной").setItems(VM_MENU,
+                    new DialogInterface.OnClickListener() {
+                        public void onClick(DialogInterface d, int which) {
+                            switch (which) {
+                                case 0: qmpToast(a, sendKeysCommand("ctrl", "alt", "delete"), "Отправлено: Ctrl+Alt+Del"); break;
+                                case 1: showKeys(a); break;
+                                case 2: qmpToast(a, "{\"execute\":\"stop\"}", "Машина на паузе"); break;
+                                case 3: qmpToast(a, "{\"execute\":\"cont\"}", "Машина продолжает работу"); break;
+                                case 4: qmpToast(a, "{\"execute\":\"system_reset\"}", "Машина перезагружается"); break;
+                                case 5: qmpToast(a, "{\"execute\":\"system_powerdown\"}", "Отправлен сигнал выключения"); break;
+                                default: showSnapshots(a); break;
+                            }
+                        }
+                    }).setNegativeButton("Закрыть", null).show();
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static void snapAction(final Activity a, final String hmp, final String okText) {
+        Toast.makeText(a, "Выполняется… (может занять минуту)", Toast.LENGTH_LONG).show();
+        qmpAsync(a, hmpCommand(hmp), 300000, new QmpDone() {
+            public void done(boolean ok, String text) {
+                String msg = !ok ? text : (text.length() > 0 ? text : okText);
+                Toast.makeText(a, msg, Toast.LENGTH_LONG).show();
+                showSnapshots(a);
+            }
+        });
+    }
+
+    static void showSnapshots(final Activity a) {
+        qmpAsync(a, hmpCommand("info snapshots"), 15000, new QmpDone() {
+            public void done(boolean ok, String text) {
+                try {
+                    final EditText name = new EditText(a);
+                    name.setSingleLine(true);
+                    name.setText("snap1");
+                    name.setHint("имя снимка (латиница, цифры, - _)");
+                    TextView info = new TextView(a);
+                    info.setText(ok ? text : "Не удалось получить список: " + text);
+                    info.setTextSize(11f);
+                    info.setTypeface(Typeface.MONOSPACE);
+                    info.setTextIsSelectable(true);
+                    TextView hint = new TextView(a);
+                    hint.setText("Снимки работают на дисках qcow2. Во время создания и восстановления машина замирает.");
+                    hint.setTextSize(11f);
+                    LinearLayout root = new LinearLayout(a);
+                    root.setOrientation(LinearLayout.VERTICAL);
+                    root.setPadding(36, 12, 36, 12);
+                    root.addView(info);
+                    root.addView(name);
+                    root.addView(hint);
+                    ScrollView sc = new ScrollView(a);
+                    sc.addView(root);
+                    new AlertDialog.Builder(a).setTitle("Снимки машины").setView(sc)
+                            .setPositiveButton("Создать", new DialogInterface.OnClickListener() {
+                                public void onClick(DialogInterface d, int w) {
+                                    String n = cleanSnapName(name.getText().toString());
+                                    if (n.length() == 0) n = "snap" + (System.currentTimeMillis() / 1000L % 100000L);
+                                    snapAction(a, "savevm " + n, "Снимок «" + n + "» создан");
+                                }
+                            })
+                            .setNeutralButton("Восстановить", new DialogInterface.OnClickListener() {
+                                public void onClick(DialogInterface d, int w) {
+                                    String n = cleanSnapName(name.getText().toString());
+                                    if (n.length() == 0) {
+                                        Toast.makeText(a, "Введите имя снимка", Toast.LENGTH_LONG).show();
+                                        return;
+                                    }
+                                    snapAction(a, "loadvm " + n, "Снимок «" + n + "» восстановлен");
+                                }
+                            })
+                            .setNegativeButton("Удалить", new DialogInterface.OnClickListener() {
+                                public void onClick(DialogInterface d, int w) {
+                                    String n = cleanSnapName(name.getText().toString());
+                                    if (n.length() == 0) {
+                                        Toast.makeText(a, "Введите имя снимка", Toast.LENGTH_LONG).show();
+                                        return;
+                                    }
+                                    snapAction(a, "delvm " + n, "Снимок «" + n + "» удалён");
+                                }
+                            }).show();
+                } catch (Throwable ignored) {
+                }
+            }
+        });
+    }
+
+    /** Кнопка «VM» в углу окна запущенной машины. */
+    private static void attachVmButton(final Activity a) {
+        try {
+            String cn = a.getClass().getName();
+            if (!(cn.contains("SDL") || cn.contains("VNC"))) return;
+            if (!a.getApplicationContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean("vmbtn", true)) return;
+            View decor = a.getWindow().getDecorView();
+            if (!(decor instanceof FrameLayout)) return;
+            TextView b = new TextView(a);
+            b.setText("☰ VM");
+            b.setTextSize(12f);
+            b.setTextColor(Color.WHITE);
+            b.setBackgroundColor(0x88000000);
+            b.setPadding(24, 12, 24, 12);
+            b.setOnClickListener(new View.OnClickListener() {
+                public void onClick(View v) {
+                    showVmMenu(a);
+                }
+            });
+            FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT,
+                    Gravity.TOP | Gravity.END);
+            lp.setMargins(0, 8, 8, 0);
+            ((FrameLayout) decor).addView(b, lp);
+        } catch (Throwable ignored) {
+        }
     }
 
     private static void startWizard(final Activity a, EditText extra) {
@@ -1425,28 +962,6 @@ public final class PerfBoost {
                 });
             }
         }
-        int idEasy = findId(a, "qe_easy_btn");
-        if (idEasy != 0) {
-            View eb = a.findViewById(idEasy);
-            if (eb instanceof Button) {
-                eb.setOnClickListener(new View.OnClickListener() {
-                    public void onClick(View v) {
-                        showEasyInstall(a, extra);
-                    }
-                });
-            }
-        }
-        int idLive = findId(a, "qe_live_btn");
-        if (idLive != 0) {
-            View lb = a.findViewById(idLive);
-            if (lb instanceof Button) {
-                lb.setOnClickListener(new View.OnClickListener() {
-                    public void onClick(View v) {
-                        showLive(a, extra);
-                    }
-                });
-            }
-        }
         int idLog = findId(a, "qe_log_btn");
         if (idLog != 0) {
             View gb = a.findViewById(idLog);
@@ -1454,6 +969,31 @@ public final class PerfBoost {
                 gb.setOnClickListener(new View.OnClickListener() {
                     public void onClick(View v) {
                         showLog(a);
+                    }
+                });
+            }
+        }
+        int idVm = findId(a, "qe_vm_btn");
+        if (idVm != 0) {
+            View vb = a.findViewById(idVm);
+            if (vb instanceof Button) {
+                vb.setOnClickListener(new View.OnClickListener() {
+                    public void onClick(View v) {
+                        showVmMenu(a);
+                    }
+                });
+            }
+        }
+        int idVb = findId(a, "qe_vmbtn_val");
+        if (idVb != 0) {
+            View c = a.findViewById(idVb);
+            if (c instanceof CheckBox) {
+                final Context ctx2 = a.getApplicationContext();
+                CheckBox cb2 = (CheckBox) c;
+                cb2.setChecked(ctx2.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean("vmbtn", true));
+                cb2.setOnCheckedChangeListener(new CompoundButton.OnCheckedChangeListener() {
+                    public void onCheckedChanged(CompoundButton b, boolean on) {
+                        ctx2.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean("vmbtn", on).apply();
                     }
                 });
             }
@@ -1980,6 +1520,7 @@ public final class PerfBoost {
             View fv = idFast != 0 ? a.findViewById(idFast) : null;
             View ev = a.findViewById(idExtra);
             if (ev instanceof EditText) {
+                bindCleanup((EditText) ev);
                 bindProfile(a, (EditText) ev);
             }
             bindExtras(a, ev instanceof EditText ? (EditText) ev : null);
@@ -2039,6 +1580,7 @@ public final class PerfBoost {
                     } catch (Throwable ignored) {
                     }
                     attachMonitor(a);
+                    attachVmButton(a);
                 }
             });
         } catch (Throwable ignored) {
