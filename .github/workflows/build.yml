@@ -39,6 +39,8 @@ jobs:
           echo "android.jar: $AJ"
           mkdir -p perf/cls perf/dex
           javac -source 8 -target 8 -Xlint:-options -cp "$AJ" -d perf/cls PerfBoost.java
+          # помощница компилируется отдельно: если в ней ошибка, PerfBoost всё равно соберётся
+          javac -source 8 -target 8 -Xlint:-options -cp "$AJ:perf/cls" -d perf/cls Kitty.java || echo "Kitty: compile failed, skipped"
           $BT/d8 --min-api 21 --lib "$AJ" --output perf/dex $(find perf/cls -name '*.class')
           ls -l perf/dex
 
