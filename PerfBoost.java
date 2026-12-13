@@ -105,6 +105,20 @@ public final class PerfBoost {
         } catch (Throwable ignored) {
         }
         panelsAndControls(a);
+        kitty(a, "attach", null);
+    }
+
+    /** Помощница живёт в отдельном классе Kitty; вызываем через рефлексию, чтобы сбой в ней не задел остальное. */
+    static void kitty(Activity a, String method, String arg) {
+        try {
+            Class<?> k = Class.forName("com.qemuemu.boost.Kitty");
+            if (arg == null && "attach".equals(method)) {
+                k.getMethod("attach", Activity.class).invoke(null, a);
+            } else {
+                k.getMethod(method, Activity.class, String.class).invoke(null, a, arg);
+            }
+        } catch (Throwable ignored) {
+        }
     }
 
     // ---------------------------------------------------------------- приоритет
@@ -788,6 +802,7 @@ public final class PerfBoost {
             public void done(boolean ok, String text) {
                 String msg = ok ? okText : (text.length() > 0 ? text : "Ошибка");
                 Toast.makeText(a, msg, Toast.LENGTH_LONG).show();
+                if (!ok) kitty(a, "event", "fail");
             }
         });
     }
@@ -840,6 +855,7 @@ public final class PerfBoost {
             public void done(boolean ok, String text) {
                 String msg = !ok ? text : (text.length() > 0 ? text : okText);
                 Toast.makeText(a, msg, Toast.LENGTH_LONG).show();
+                kitty(a, "event", ok ? "snapshot" : "fail");
                 showSnapshots(a);
             }
         });

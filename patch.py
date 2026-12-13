@@ -640,8 +640,17 @@ if os.path.exists(mf):
     log("manifest labels: " + ", ".join(re.findall(r'android:label="([^"@][^"]*)"', man2)))
     if "android.permission.WAKE_LOCK" not in man2:
         man2 = man2.replace("<application", '<uses-permission android:name="android.permission.WAKE_LOCK"/>\n    <application', 1)
+    # помощница Китти: загрузка модели из репозитория и голос (TTS виден на Android 11+ только через queries)
+    if "android.permission.INTERNET" not in man2:
+        man2 = man2.replace("<application", '<uses-permission android:name="android.permission.INTERNET"/>\n    <application', 1)
+    if "android.intent.action.TTS_SERVICE" not in man2:
+        q = '<queries>\n        <intent><action android:name="android.intent.action.TTS_SERVICE"/></intent>\n    </queries>\n    '
+        if "<queries>" in man2:
+            man2 = man2.replace("<queries>", "<queries>\n        <intent><action android:name=\"android.intent.action.TTS_SERVICE\"/></intent>", 1)
+        else:
+            man2 = man2.replace("<application", q + "<application", 1)
     open(mf, "w", encoding="utf-8").write(man2)
-    log("manifest: appCategory=game, largeHeap")
+    log("manifest: appCategory=game, largeHeap, INTERNET, TTS queries")
 
     if os.path.exists(os.path.join(HERE, "perf", "dex", "classes.dex")):
         pkg = (re.search(r'package="([^"]+)"', man2) or [None, ""])[1]
