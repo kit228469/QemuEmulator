@@ -650,8 +650,10 @@ public final class Kitty {
                 if (r == TextToSpeech.LANG_MISSING_DATA || r == TextToSpeech.LANG_NOT_SUPPORTED) {
                     r = tts.setLanguage(Locale.getDefault());
                 }
-                tts.setPitch(1.3f);
-                tts.setSpeechRate(1.0f);
+                pickSoftVoice();
+                // выше тон и чуть медленнее темп: мягче и «мимимишнее», меньше похоже на робота
+                tts.setPitch(1.45f);
+                tts.setSpeechRate(0.93f);
                 tts.setOnUtteranceProgressListener(new UtteranceProgressListener() {
                     public void onStart(final String id) {
                         route(id, 0, 0, 0);
@@ -682,6 +684,35 @@ public final class Kitty {
             } catch (Throwable t) {
                 failed = true;
                 silentNow();
+            }
+        }
+
+        /**
+         * Выбирает самый «живой» русский голос: сначала нейросетевые/высокого качества,
+         * без сетевых (они не дают синхронизацию рта и пропадают без интернета),
+         * мужские варианты Google (rud, rue) пропускаются.
+         */
+        private void pickSoftVoice() {
+            try {
+                java.util.Set<android.speech.tts.Voice> all = tts.getVoices();
+                if (all == null) return;
+                android.speech.tts.Voice best = null;
+                int bestScore = Integer.MIN_VALUE;
+                for (android.speech.tts.Voice v : all) {
+                    if (v.getLocale() == null || !"ru".equals(v.getLocale().getLanguage())) continue;
+                    String n = v.getName().toLowerCase(Locale.ROOT);
+                    if (n.contains("-rud-") || n.contains("-rue-") || n.contains("male") && !n.contains("female")) continue;
+                    int score = v.getQuality();
+                    if (v.isNetworkConnectionRequired()) score -= 1000;
+                    if (n.contains("female")) score += 200;
+                    if (n.contains("-dfc-") || n.contains("-ruf-") || n.contains("-ruc-")) score += 100;
+                    if (score > bestScore) {
+                        bestScore = score;
+                        best = v;
+                    }
+                }
+                if (best != null) tts.setVoice(best);
+            } catch (Throwable ignored) {
             }
         }
 
