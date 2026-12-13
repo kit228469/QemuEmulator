@@ -1,0 +1,13 @@
+{
+  "version": 2,
+  "name": "Микоша",
+  "body": "body.png",
+  "eyes_closed": "eyes_closed.png",
+  "mouths": [
+    "mouth0.png",
+    "mouth1.png",
+    "mouth2.png",
+    "mouth3.png",
+    "mouth4.png"
+  ]
+}
